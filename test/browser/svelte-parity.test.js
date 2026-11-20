@@ -58,6 +58,22 @@ test('context is provided by an ancestor and read in a descendant init', async (
   expect(result).toEqual({ leaf: 'teal' });
 });
 
+test('context reaches server-rendered slot children, nested ones too', async () => {
+  const { result } = await run(
+    () => {
+      Fez('ctx-form', class { NAME = 'form'; init() { this.context('record', { name: 'Ana', city: 'Split' }); } });
+      Fez('ctx-group', class { init() { this.context('prefix', '>'); } });
+      Fez('ctx-input', class {
+        HTML = '<input name={props.name} value={state.value} />';
+        init(props) { this.state.value = (this.context('prefix') || '') + this.context('record')[props.name]; }
+      });
+      app.innerHTML = '<ctx-form><p><ctx-input name="name"></ctx-input></p><ctx-group><ctx-input name="city"></ctx-input></ctx-group></ctx-form>';
+    },
+    () => [...document.querySelectorAll('.ctx-input-fez input')].map((n) => n.value),
+  );
+  expect(result).toEqual(['Ana', '>Split']);
+});
+
 test('{#key} recreates its body when the value changes', async () => {
   const { result } = await run(
     () => {

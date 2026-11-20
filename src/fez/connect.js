@@ -244,6 +244,15 @@ function connectNode(name, node) {
     return;
   }
 
+  // A component that is still mounting holds back the children it moves in
+  // (server-rendered slot content) until its init() ran, so the context it
+  // provides there reaches them
+  const host = node.parentElement.closest('.fez');
+  if (host?._fezPendingChildren) {
+    host._fezPendingChildren.push([name, node]);
+    return;
+  }
+
   const klass = Fez.index[name]?.class;
   const newNode = klass.createRootNode(node);
   newNode.classList.add('fez', `${name}-fez`);
@@ -267,7 +276,9 @@ function connectNode(name, node) {
   // only record of what this component was created from (tag + attrs + content).
   newNode._fezSignature = node.outerHTML;
 
-  // Move children (slot content)
+  // Move children (slot content); custom tags among them connect while they
+  // move, and wait in _fezPendingChildren
+  newNode._fezPendingChildren = [];
   fez.fezSlot(node, newNode);
 
   newNode.fez = fez;
@@ -303,16 +314,22 @@ function connectNode(name, node) {
 
   fez.fezRegister();
 
-  // Capture children before rendering replaces them
-  if (fez.root.childNodes.length) {
-    fez._fezSlotNodes = Array.from(fez.root.childNodes);
-    fez._fezChildNodes = fez._fezSlotNodes.filter((n) => n.nodeType === 1);
-  }
-
   // A throw anywhere in mount leaves no half-built instance behind: it is
   // reported and destroyed, so timers and subscriptions made so far are released
   try {
     fez.fezInit();
+
+    // children mount once init() provided its context, before the slot snapshot
+    const pending = newNode._fezPendingChildren;
+    delete newNode._fezPendingChildren;
+    pending.forEach(([childName, child]) => connectNode(childName, child));
+
+    // Capture children before rendering replaces them
+    if (fez.root.childNodes.length) {
+      fez._fezSlotNodes = Array.from(fez.root.childNodes);
+      fez._fezChildNodes = fez._fezSlotNodes.filter((n) => n.nodeType === 1);
+    }
+
     fez.fezRender();
     // onMount may return a cleanup, run on destroy
     const cleanup = fez.onMount(fez.props);
@@ -337,6 +354,8 @@ function connectNode(name, node) {
     if (!fez.fezBubbleError(error)) {
       fez.fezError('mount', `failed to mount: ${error.message}`, error);
     }
+    // a failed init leaves its children unmounted, never held for good
+    delete newNode._fezPendingChildren;
     fez.fezOnDestroy();
     return;
   }

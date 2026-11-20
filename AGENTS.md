@@ -1379,6 +1379,7 @@ async edit() {
 
 `this.context(key, value)` provides a value to every descendant component; `this.context(key)` returns it from the nearest component up the DOM tree, this one included (`undefined` when none provides it).
 Provide it in `init()` (it is set before children mount) and read it in the child's `init()`.
+That holds for server-rendered children too: component tags inside a mounting component's own HTML (`<api-form><input-text>`) wait for its `init()`, then mount before its first render, so a parent `init()` sees them as plain unmounted tags.
 Context is not reactive: a child keeps what it read in `init()`, so use `globalState` for values that change.
 
 ```javascript
