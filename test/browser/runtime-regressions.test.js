@@ -43,6 +43,23 @@ test('a throwing render does not freeze later renders', async () => {
   expect(result).toBe('2');
 });
 
+test('content rendered again after an empty render comes back', async () => {
+  const { result } = await run(
+    () => {
+      Fez('reopen-x', class {
+        HTML = '{#if state.open}<p class="menu">menu</p>{/if}';
+        init() { this.state.open = true; }
+      });
+      app.innerHTML = '<reopen-x></reopen-x>';
+      const f = Fez('reopen-x');
+      setTimeout(() => { f.state.open = false; }, 30);
+      setTimeout(() => { f.state.open = true; }, 60);
+    },
+    () => !!document.querySelector('.menu'),
+  );
+  expect(result).toBe(true);
+});
+
 test('a child mounted by the parent render can write parent state', async () => {
   const { result } = await run(
     () => {

@@ -949,6 +949,10 @@ export default class FezBase {
       return;
     }
 
+    // Only a string render leaves a hash. Empty output or nodes clear it, so
+    // the next string render morphs even when it equals the one before them
+    // (an {#if} closed and opened on the same content).
+    let newHash = null;
     if (renderedTpl) {
       if (renderedTpl instanceof DocumentFragment || renderedTpl instanceof Node) {
         newNode.appendChild(renderedTpl);
@@ -959,18 +963,18 @@ export default class FezBase {
         // a :attr slot now holds a different object - the HTML only carries
         // the slot key, so preserved children need the morph to receive the
         // new props and re-render.
-        const newHash = Fez.util.fnv1(parsedHtml);
+        newHash = Fez.util.fnv1(parsedHtml);
         if (newHash === this._fezHash && !this.fezGlobals.valuesChanged) {
           this.fezGlobals.commitRender();
           this.afterRender();
           return;
         }
-        this._fezHash = newHash;
 
         newNode.innerHTML = parsedHtml;
         this.fezPromoteInternalKeys(newNode);
       }
     }
+    this._fezHash = newHash;
 
     this.fezKeepNode(newNode);
 
