@@ -63,19 +63,19 @@ const LOG = (() => {
   let currentIndex = 0;
   let renderContent = null; // Will hold the render function
 
-  // Add ESC key handler and arrow key navigation
+  // ESC toggles the log dialog and arrows page it; other pages keep their keys (a native
+  // <dialog> closes on ESC)
   const onKeydown = (e) => {
     if (e.key === 'Escape') {
-      e.preventDefault();
       const dialog = document.getElementById('dump-dialog');
       const button = document.getElementById('log-reopen-button');
 
       if (dialog) {
-        // Close dialog
+        e.preventDefault();
         dialog.remove();
         createLogButton();
       } else if (button) {
-        // Open dialog
+        e.preventDefault();
         button.remove();
         showLogDialog();
       }
