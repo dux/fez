@@ -532,3 +532,25 @@ test('a kept child keeps its own precompiled handler when a list before it grows
     await context.close();
   }
 });
+
+test('a document that streams in mounts components once their children are parsed', async () => {
+  const context = await newContext();
+  const page = await context.newPage();
+  try {
+    await page.setContent('<p></p>');
+    const head = `<script>${fezCode}</script><script>Fez('x-box', class { HTML = '<div class="box"><slot /></div>' })</script>`;
+    // the parser stops inside <x-box> for several frames, as on a slow connection
+    await page.evaluate(async (head) => {
+      document.open();
+      document.write(`<!DOCTYPE html><html><head>${head}</head><body><x-box><p>one</p>`);
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 50))));
+      document.write('<p>two</p></x-box><p id="after">after</p></body></html>');
+      document.close();
+    }, head);
+    await page.waitForSelector('.x-box-fez');
+    expect(await page.locator('.box p').count()).toBe(2);
+    expect(await page.locator('body > #after').count()).toBe(1);
+  } finally {
+    await context.close();
+  }
+});

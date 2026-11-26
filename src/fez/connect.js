@@ -95,8 +95,12 @@ export default function connect(name, klass) {
       name,
       class extends HTMLElement {
         connectedCallback() {
+          // the parser may still be inside this element: mounting now would move
+          // only the children parsed so far and leave the rest in the detached tag
           if (document.readyState === 'loading') {
-            requestAnimationFrame(() => connectNode(name, this));
+            document.addEventListener('DOMContentLoaded', () => connectNode(name, this), {
+              once: true,
+            });
           } else {
             connectNode(name, this);
           }
