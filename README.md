@@ -1815,7 +1815,8 @@ Other attributes (`class`, `style`, `title`, `data-*`) arrive as props only; cal
 
 Once a runtime-loaded component's source is parsed, its tag is hidden with `display: none` (`<style id="fez-hidden-styles">`) until the class registers; while the `.fez` file is still being fetched, raw children can show.
 In a multi-component file loaded at runtime, `<info>` and `<demo>` outside the `<xmp fez>` definitions are indexed under the file name (`ui-forms.fez` -> `Fez.index['ui-forms']`).
-An inline `<template fez="...">` (and `<fez-inline>`) is read back from the DOM, so Fez decodes `&gt;`, `&lt;`, `&amp;` and quotes inside `{...}` only: `{a > b && c}` works, text keeps its entities.
+An inline `<template fez="...">` (and `<fez-inline>`) is read back from the DOM, so Fez decodes `&gt;`, `&lt;`, `&amp;` and quotes inside `{...}` and quoted `:prop` / `class:x` / `style:x` values only: `{a > b && c}` and `:open="n > 2"` work, text keeps its entities.
+The browser parses it first, so quote attribute expressions that contain spaces (`class="{a < b ? 'x' : ''}"`).
 
 ## Bundler imports (Vite / Rollup)
 

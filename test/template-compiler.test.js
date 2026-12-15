@@ -96,6 +96,7 @@ const render = (template, ctx) => {
   ctx.UID = ctx.UID || 123;
   ctx.Fez = Fez;
   ctx.fezGlobals = ctx.fezGlobals || createFezGlobals();
+  ctx.fezGlobals.beginRender();
   const fn = createTemplateCompiler(template);
   return fn(ctx).replace(/ fez-key="[^"]*"/g, "");
 };

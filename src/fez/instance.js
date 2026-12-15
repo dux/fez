@@ -51,6 +51,20 @@ function setPath(obj, path, value) {
   obj[last] = value;
 }
 
+// Form fields take a value (a checkbox its truthiness, a radio whether it is
+// the chosen one), anything else its innerHTML. val() and fez-bind.
+function setNodeValue(node, data) {
+  if (!['INPUT', 'TEXTAREA', 'SELECT'].includes(node.nodeName)) {
+    node.innerHTML = data;
+  } else if (node.type === 'checkbox') {
+    node.checked = !!data;
+  } else if (node.type === 'radio') {
+    node.checked = node.value === String(data);
+  } else {
+    node.value = data;
+  }
+}
+
 // One listener per node and event type for fez-on handlers (fezRenderPostProcess)
 function bindFezOn(node) {
   node._fezOn ||= new Set();
@@ -605,7 +619,7 @@ export default class FezBase {
         if (this._fezSilent) {
           return;
         }
-        this.fezNextTick(this.fezRender, 'fezRender');
+        this.fezScheduleRender();
       },
       { shallow: true },
     );
@@ -701,7 +715,7 @@ export default class FezBase {
 
     this.props = nextProps;
     if (Object.keys(changed).length) {
-      this.refresh();
+      this.fezScheduleRender();
     }
     this.onRefresh(this.props, changed);
   }
@@ -873,6 +887,12 @@ export default class FezBase {
    * write in one frame still produce a single render.
    */
   refresh() {
+    this.fezScheduleRender();
+  }
+
+  // What Fez itself calls to re-render: a component may define its own
+  // refresh() (a data reload), which must not replace the render.
+  fezScheduleRender() {
     this.fezNextTick(this.fezRender, 'fezRender');
   }
 
@@ -909,6 +929,8 @@ export default class FezBase {
       }
     } finally {
       this._isRendering = false;
+      // a render that did not commit leaves the slots its DOM still points at
+      this.fezGlobals.abortRender();
     }
   }
 
@@ -940,8 +962,8 @@ export default class FezBase {
       renderedTpl = template(this);
     }
 
-    // a template that threw (logged by the compiler) keeps the current DOM; no
-    // commitRender, so the loop handlers that DOM still points at are not pruned
+    // a template that threw (logged by the compiler) keeps the current DOM and
+    // its committed slots (fezRender aborts the render)
     if (renderedTpl === null) {
       const error = this._fezTemplateError;
       this._fezTemplateError = null;
@@ -1223,7 +1245,7 @@ export default class FezBase {
           );
         }
         n._fezBind = text;
-        this.val(n, value);
+        setNodeValue(n, value);
         // Mark element for value preservation on re-render; radios of one
         // group share the binding, so each keeps its own entry
         n._fezThisName = isRadio ? `${text}=${n.value}` : text;
@@ -1417,7 +1439,7 @@ export default class FezBase {
         );
         return;
       }
-      this.fezNextTick(this.fezRender, 'fezRender');
+      this.fezScheduleRender();
     };
 
     const fez = this;
@@ -1557,28 +1579,14 @@ export default class FezBase {
    */
   val(selector, data) {
     const node = this.find(selector);
-
-    if (node) {
-      if (['INPUT', 'TEXTAREA', 'SELECT'].includes(node.nodeName)) {
-        if (typeof data !== 'undefined') {
-          if (node.type === 'checkbox') {
-            node.checked = !!data;
-          } else if (node.type === 'radio') {
-            node.checked = node.value === String(data);
-          } else {
-            node.value = data;
-          }
-        } else {
-          return node.value;
-        }
-      } else {
-        if (typeof data !== 'undefined') {
-          node.innerHTML = data;
-        } else {
-          return node.innerHTML;
-        }
-      }
+    if (!node) {
+      return undefined;
     }
+    if (typeof data !== 'undefined') {
+      setNodeValue(node, data);
+      return undefined;
+    }
+    return ['INPUT', 'TEXTAREA', 'SELECT'].includes(node.nodeName) ? node.value : node.innerHTML;
   }
 
   /**

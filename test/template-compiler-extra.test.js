@@ -64,6 +64,7 @@ afterAll(() => {
 function render(template, ctx) {
   const tpl = createTemplateCompiler(template);
   const fezGlobals = createMockFezGlobals();
+  fezGlobals.beginRender();
   return tpl({ ...ctx, Fez: MockFez, UID: 999, fezGlobals }).replace(
     / fez-key="[^"]*"/g,
     "",
@@ -83,6 +84,7 @@ function renderWithGlobals(template, ctx, fezGlobals = createMockFezGlobals()) {
 function renderWithKeys(template, ctx) {
   const tpl = createTemplateCompiler(template);
   const fezGlobals = createMockFezGlobals();
+  fezGlobals.beginRender();
   return tpl({ ...ctx, Fez: MockFez, UID: 999, fezGlobals });
 }
 
@@ -366,6 +368,14 @@ describe("template compiler", () => {
         props: {},
       });
       expect(html).toBe("<div>big</div>");
+    });
+
+    test("decodeExpressionEntities decodes quoted :prop, class: and style: values", () => {
+      const source =
+        '<x-a :big="n &gt; 2 &amp;&amp; m &lt; 1" class:on=\'n &gt;= 3\' style:width="n &lt;= 1 ? &quot;0&quot; : 0" title="a &gt; b"></x-a>';
+      expect(decodeExpressionEntities(source)).toBe(
+        '<x-a :big="n > 2 && m < 1" class:on=\'n >= 3\' style:width="n <= 1 ? &quot;0&quot; : 0" title="a &gt; b"></x-a>',
+      );
     });
 
     test("decodeExpressionEntities leaves script and style bodies alone", () => {

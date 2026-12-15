@@ -505,20 +505,36 @@ export function mapTags(text, fn) {
 
 const ENTITIES = { '&lt;': '<', '&gt;': '>', '&amp;': '&', '&quot;': '"', '&#39;': "'" };
 const RAW_TEXT_RE = /<(script|style)\b[\s\S]*?<\/\1\s*>/gi;
+// Quoted `:prop` / `class:x` / `style:x` values are whole expressions, braces or not
+const DIRECTIVE_ATTR_RE = /(\s(?::|class:|style:)[\w-]+=)(["'])([\s\S]*?)\2/g;
 
 /**
- * Decode HTML entities inside {expressions} only. For template source read
- * back from the DOM (`<template>.innerHTML`, a tag's outerHTML), which escapes
- * `<`, `>` and `&` - text and attributes are valid HTML as serialized, but an
- * expression needs its raw `a > b && c`. <script> and <style> bodies serialize
- * raw and are left alone.
+ * Decode HTML entities inside {expressions} and quoted `:prop` / `class:x` /
+ * `style:x` values only. For template source read back from the DOM
+ * (`<template>.innerHTML`, a tag's outerHTML), which escapes `<`, `>` and `&` -
+ * text and attributes are valid HTML as serialized, but an expression needs its
+ * raw `a > b && c`. A directive value keeps the entity of its own quote, which
+ * would end the attribute. <script> and <style> bodies serialize raw and are
+ * left alone.
  */
 export function decodeExpressionEntities(text) {
   const raw = [];
-  const masked = text.replace(RAW_TEXT_RE, (block) => {
+  const keep = (block) => {
     raw.push(block);
     return `\u0000${raw.length - 1}\u0000`;
-  });
+  };
+  const masked = text
+    .replace(RAW_TEXT_RE, keep)
+    .replace(DIRECTIVE_ATTR_RE, (_, head, quote, value) =>
+      keep(
+        head +
+          quote +
+          value.replace(/&(?:lt|gt|amp|quot|#39);/g, (e) =>
+            ENTITIES[e] === quote ? e : ENTITIES[e],
+          ) +
+          quote,
+      ),
+    );
   let out = '';
   let pos = 0;
   while (pos < masked.length) {

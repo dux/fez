@@ -23,6 +23,9 @@ function fakeComponent(name) {
     fezNextTick(fn, tag) {
       this.scheduled.push(tag);
     },
+    fezScheduleRender() {
+      this.fezNextTick(this.fezRender, "fezRender");
+    },
     fezRender() {
       this.renders++;
     },

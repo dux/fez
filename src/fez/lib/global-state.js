@@ -164,7 +164,7 @@ const GlobalState = {
         const rendered = !reads || component._fezGlobalReadsAll || reads.has(key);
         const selfWrite = writer === component && component._fezSilent;
         if (rendered && !selfWrite) {
-          component.fezNextTick(component.fezRender, 'fezRender');
+          component.fezScheduleRender();
         }
       };
       keys.set(key, this.addSub(key, { fn, fez: component }));

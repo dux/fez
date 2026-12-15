@@ -3,71 +3,71 @@
 // A rendered template is a string, so a parent can't hand an object or a
 // closure to a child directly. The value is parked here during render and the
 // HTML carries only a small key; the other side resolves it through
-// Fez(UID).fezGlobals. Keys are positional per render (reset in beginRender),
-// so a template that renders the same text yields byte-identical HTML and the
-// render hash-skip in fezRender keeps working.
+// Fez(UID).fezGlobals. Keys are positional per render, so a template that
+// renders the same text yields byte-identical HTML and the render hash-skip in
+// fezRender keeps working.
 //
 // Two slot kinds:
 //
-// * values   - `:attr="expr"` props. Written by the parent during render, read
-//              by the child in getProps() while the morph runs. Kept until the
-//              parent's next render: children deferred to rAF during page load
-//              (connect.js) may read them after the render has committed.
-//              `valuesChanged` tells fezRender whether any slot holds a
-//              different object than the previous render did, or the same
-//              store object written to in place (lib/store-version.js) -
-//              identical HTML with changed slot values must still morph so
+// * values   - `:attr="expr"` props, read by the child in getProps() while the
+//              morph runs and later (children deferred to rAF during page
+//              load, connect.js). `valuesChanged` tells fezRender whether any
+//              slot holds a different object than the committed render did, or
+//              the same store object written to in place (lib/store-version.js)
+//              - identical HTML with changed slot values must still morph so
 //              preserved children receive the new props and re-render.
-// * handlers - arrow handlers in loops that close over loop items. The DOM
-//              calls them later, so a slot survives as long as the next render
-//              claims the same key; stale keys are dropped in commitRender.
+// * handlers - arrow handlers in loops that close over loop items, called by
+//              the DOM later.
+//
+// A render is a transaction: beginRender opens pending slots, commitRender
+// makes them the ones the DOM resolves, abortRender drops them. A render that
+// throws therefore leaves the committed slots - the ones its DOM still points
+// at - untouched, and the next render compares against what reached the DOM.
 
 import { storeVersion } from './store-version.js';
 
+const emptySlots = () => ({ values: [], versions: [], handlers: [] });
+
 export default class RenderSlots {
   constructor() {
-    this.values = new Map();
-    this.handlers = new Map();
-    this.renderValues = [];
-    this.renderVersions = [];
-    this.prevValues = [];
-    this.prevVersions = [];
-    this.handlerCount = 0;
-    this.liveHandlers = null;
+    this.clear();
   }
 
   beginRender() {
-    this.prevValues = this.renderValues;
-    this.prevVersions = this.renderVersions;
-    this.renderValues = [];
-    this.renderVersions = [];
-    this.values.clear();
-    this.handlerCount = 0;
-    this.liveHandlers = new Set();
+    this.pending = emptySlots();
   }
 
   commitRender() {
-    if (!this.liveHandlers) {
-      return;
+    if (this.pending) {
+      this.committed = this.pending;
+      this.pending = null;
     }
-    for (const key of this.handlers.keys()) {
-      if (!this.liveHandlers.has(key)) {
-        this.handlers.delete(key);
-      }
-    }
-    this.liveHandlers = null;
   }
 
-  // True when any value slot holds a different reference, or a different
-  // store version, than it did in the previous render (or the count changed).
+  abortRender() {
+    this.pending = null;
+  }
+
+  // Slots keys resolve against: the render in flight (its morph mounts and
+  // refreshes children), else the committed one.
+  get current() {
+    return this.pending || this.committed;
+  }
+
+  // True when any value slot of the render in flight holds a different
+  // reference, or a different store version, than the committed render (or
+  // the count changed).
   get valuesChanged() {
-    const prev = this.prevValues;
-    const next = this.renderValues;
-    if (prev.length !== next.length) {
+    const next = this.pending;
+    const prev = this.committed;
+    if (!next) {
+      return false;
+    }
+    if (prev.values.length !== next.values.length) {
       return true;
     }
-    for (let i = 0; i < next.length; i++) {
-      if (prev[i] !== next[i] || this.prevVersions[i] !== this.renderVersions[i]) {
+    for (let i = 0; i < next.values.length; i++) {
+      if (prev.values[i] !== next.values[i] || prev.versions[i] !== next.versions[i]) {
         return true;
       }
     }
@@ -77,39 +77,29 @@ export default class RenderSlots {
   // --- values ---------------------------------------------------------------
 
   set(value) {
-    const key = this.renderValues.length;
-    this.renderValues.push(value);
-    this.renderVersions.push(storeVersion(value));
-    this.values.set(key, value);
-    return key;
+    const slots = this.pending;
+    slots.versions.push(storeVersion(value));
+    return slots.values.push(value) - 1;
   }
 
   value(key) {
-    return this.values.get(key);
+    return this.current.values[key];
   }
 
   // --- handlers -------------------------------------------------------------
 
   setHandler(fn) {
-    const key = this.handlerCount++;
-    this.handlers.set(key, fn);
-    this.liveHandlers?.add(key);
-    return key;
+    return this.pending.handlers.push(fn) - 1;
   }
 
   handler(key) {
-    return this.handlers.get(key);
+    return this.current.handlers[key];
   }
 
   // --- lifecycle ------------------------------------------------------------
 
   clear() {
-    this.values.clear();
-    this.handlers.clear();
-    this.renderValues = [];
-    this.renderVersions = [];
-    this.prevValues = [];
-    this.prevVersions = [];
-    this.liveHandlers = null;
+    this.pending = null;
+    this.committed = emptySlots();
   }
 }

@@ -307,7 +307,7 @@ Rules for wiring components into an app; the component rules are above.
 4. Renders are batched per animation frame (a timer while the tab is hidden); the DOM does not change synchronously after a state write.
    `await this.tick()` resolves once the pending render reached the DOM.
 5. Pass anything that changes as a prop. A `<slot />` component stays when its slot content changes and takes the new children in place; one with `<slot rebuild />` is mounted again with them (fresh `init()`).
-   A child whose template does not read a prop skips the re-render when only that prop changes.
+   A changed prop always renders the child again; when the output is identical the morph is skipped (`afterRender` still runs).
 6. Pages and other components chosen at runtime: `<fez-component name={state.page} :props="state.query">fallback</fez-component>`.
    The same name keeps the child and hands it new props, a new name inserts the new tag, and an unregistered name shows the children.
 7. Style another component by its wrapper class `.<name>-fez`; its tag is replaced on mount.
@@ -1813,7 +1813,8 @@ A component has one default slot. Named slots (`<slot name="header">`) are not s
 
 * `<fez-component name={state.page} :props="state.query">fallback</fez-component>` - mounts the component named by `name` with `props` (or `data-props`, or its own other attributes); `name` itself is never passed on. The same name keeps the child and hands it new props (re-render on change + `onRefresh`), a new name swaps it, and the children show while `name` is not registered.
 * `<fez-inline>{globalState.count}</fez-inline>` - its children are compiled as a reactive template that reads `state`, `globalState` and `props`; `:state="{n: 0}"` seeds local state. Renders as a `<span>`.
-  It (like an inline `<template fez>`) is read back from the DOM, so Fez decodes `&gt;`, `&lt;`, `&amp;` and quotes inside `{...}` only: `{a > b && c}` works, text keeps its entities.
+  It (like an inline `<template fez>`) is read back from the DOM, so Fez decodes `&gt;`, `&lt;`, `&amp;` and quotes inside `{...}` and quoted `:prop` / `class:x` / `style:x` values only: `{a > b && c}` and `:open="n > 2"` work, text keeps its entities.
+  The browser parses it first, so quote attribute expressions that contain spaces (`class="{a < b ? 'x' : ''}"`).
 * `<fez-include src="/parts/menu.html"></fez-include>` - fetches HTML (a GET cached for 5 minutes), runs its scripts, compiles its fez definitions and inserts it. `src` is read once at mount; changing it later does not reload.
 * `<fez-if if="window.user">...</fez-if>` - removes itself at mount when the expression (`if` or `test`) is falsy; evaluated once in global scope (no `state` / `props`), not reactive.
 * `<fez-demo></fez-demo>` - catalogue of every loaded component that has a `<demo>` (demo left, `<info>` right); `name="ui-x"` or `?fez=ui-x` shows one. Components without a demo are listed under "Undocumented"; `fez-*` names are skipped; each section has the anchor `#fez-demo-<name>`.
@@ -1920,7 +1921,7 @@ this.childNodes(fn); // Get children mapped with function
 this.childObjects(); // Get children as objects: { html, ROOT, NODE_NAME, ...attrs }
 this.root; // the wrapper element (undefined after destroy)
 this.UID; this.fezName; // numeric instance id (Fez(uid) finds it) and the tag name
-this.refresh(); // re-render on the next frame, batched with state writes
+this.refresh(); // re-render on the next frame, batched with state writes; Fez never calls it, so a component may define its own
 this.fezRender(); // render now
 this.val('input[name=q]'); this.val(node, 'x'); // get/set a value (checkbox: checked = !!value, radio: checked when value matches) or innerHTML
 this.attr('title'); this.attr('title', 'x'); // get/set a root attribute

@@ -554,3 +554,47 @@ test('a document that streams in mounts components once their children are parse
     await context.close();
   }
 });
+
+test('a prop change re-renders a component that defines its own refresh()', async () => {
+  const { result, errors } = await run(
+    () => {
+      window.reloads = 0;
+      Fez('own-refresh-kid', class {
+        HTML = '<p class="kid">{props.label}</p>';
+        refresh() { window.reloads++; }
+      });
+      Fez('own-refresh-parent', class {
+        HTML = '<own-refresh-kid label={state.label}></own-refresh-kid>';
+        init() { this.state.label = 'one'; }
+      });
+      app.innerHTML = '<own-refresh-parent></own-refresh-parent>';
+      setTimeout(() => { Fez('own-refresh-parent').state.label = 'two'; }, 60);
+    },
+    () => ({ text: document.querySelector('.kid').textContent, reloads: window.reloads }),
+    200,
+  );
+  expect(errors).toEqual([]);
+  expect(result).toEqual({ text: 'two', reloads: 0 });
+});
+
+test('a render that throws does not hide the next :prop value from a kept child', async () => {
+  const { result } = await run(
+    () => {
+      Fez('slot-kid', class {
+        HTML = '<p class="kid">{props.v.name}</p>';
+      });
+      Fez('slot-parent', class {
+        HTML = '<slot-kid :v="state.v"></slot-kid><p>{state.boom ? state.missing.x : "ok"}</p>';
+        init() { this.state.v = { name: 'a' }; this.state.boom = false; }
+      });
+      app.innerHTML = '<slot-parent></slot-parent>';
+      const f = Fez('slot-parent');
+      setTimeout(() => { f.state.v = { name: 'b' }; f.state.boom = true; }, 60);
+      // same HTML as the first render; only the :v slot differs from it
+      setTimeout(() => { f.state.boom = false; }, 120);
+    },
+    () => document.querySelector('.kid').textContent,
+    250,
+  );
+  expect(result).toBe('b');
+});

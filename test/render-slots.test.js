@@ -34,31 +34,56 @@ describe("RenderSlots", () => {
       expect(slots.value(key)).toBeUndefined();
     });
 
-    test("valuesChanged compares by identity per position", () => {
+    test("a render that does not commit leaves the committed slots in place", () => {
+      const slots = new RenderSlots();
+      const a = { n: 1 }, b = { n: 2 }, f = () => 0;
+
+      slots.beginRender();
+      slots.set(a);
+      slots.setHandler(f);
+      slots.commitRender();
+
+      // the render throws after writing its slots
+      slots.beginRender();
+      slots.set(b);
+      slots.setHandler(() => 1);
+      slots.abortRender();
+
+      // the DOM still holds the committed keys
+      expect(slots.value(0)).toBe(a);
+      expect(slots.handler(0)).toBe(f);
+
+      // the next render compares against what reached the DOM
+      slots.beginRender();
+      slots.set(b);
+      expect(slots.valuesChanged).toBe(true);
+    });
+
+    test("valuesChanged compares the render in flight with the committed one", () => {
       const slots = new RenderSlots();
       const a = { n: 1 }, b = { n: 2 };
 
       slots.beginRender();
       slots.set(a);
       slots.set(b);
+      expect(slots.valuesChanged).toBe(true); // first render, nothing committed
       slots.commitRender();
-      expect(slots.valuesChanged).toBe(true); // first render, nothing to compare to
+      expect(slots.valuesChanged).toBe(false); // no render in flight
 
       slots.beginRender();
       slots.set(a);
       slots.set(b);
-      slots.commitRender();
       expect(slots.valuesChanged).toBe(false);
+      slots.commitRender();
 
       slots.beginRender();
       slots.set(a);
       slots.set({ n: 2 }); // equal shape, new object
-      slots.commitRender();
       expect(slots.valuesChanged).toBe(true);
+      slots.commitRender();
 
       slots.beginRender();
       slots.set(a);
-      slots.commitRender();
       expect(slots.valuesChanged).toBe(true); // count shrank
     });
 
@@ -71,7 +96,6 @@ describe("RenderSlots", () => {
       slots.beginRender();
       slots.set("x");
       slots.set(3);
-      slots.commitRender();
       expect(slots.valuesChanged).toBe(false);
     });
 
@@ -80,9 +104,11 @@ describe("RenderSlots", () => {
       const slots = new RenderSlots();
       slots.beginRender();
       slots.set(state.user);
+      slots.commitRender();
       slots.beginRender();
       slots.set(state.user);
       expect(slots.valuesChanged).toBe(false);
+      slots.commitRender();
 
       state.user.name = "Bob";
       slots.beginRender();
@@ -92,7 +118,7 @@ describe("RenderSlots", () => {
   });
 
   describe("handlers (loop closures)", () => {
-    test("keys are positional, stale keys dropped on commit, live ones kept", () => {
+    test("keys are positional, a commit replaces the previous render's handlers", () => {
       const slots = new RenderSlots();
       const f0 = () => 0, f1 = () => 1, f0b = () => 10;
 
@@ -129,7 +155,6 @@ describe("RenderSlots", () => {
     slots.clear();
     expect(slots.value(0)).toBeUndefined();
     expect(slots.handler(0)).toBeUndefined();
-    expect(slots.renderValues).toEqual([]);
-    expect(slots.prevValues).toEqual([]);
+    expect(slots.valuesChanged).toBe(false);
   });
 });

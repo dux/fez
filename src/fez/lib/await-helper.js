@@ -77,7 +77,7 @@ export default function awaitHelper(component, awaitId, promiseOrValue, hasCatch
         result instanceof Error ? result : undefined,
       );
     }
-    component.fezNextTick?.(component.fezRender, 'fezRender');
+    component.fezScheduleRender?.();
   };
   promiseOrValue.then(
     (value) => settle('resolved', 'value', value),

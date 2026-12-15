@@ -411,8 +411,8 @@ describe("Fez.nodeMorph - unkeyed sibling fez components", () => {
         },
       },
       onRefresh: () => {},
-      refresh: () => {
-        old._refreshCalled = true;
+      fezScheduleRender: () => {
+        old._renderScheduled = true;
       },
     };
     old._fezSignature = sourceSignature(
@@ -428,7 +428,7 @@ describe("Fez.nodeMorph - unkeyed sibling fez components", () => {
     expect(target.children.length).toBe(1);
     expect(target.firstElementChild).toBe(old);
     expect(old.fez.props.href).toBe("/b");
-    expect(old._refreshCalled).toBe(true);
+    expect(old._renderScheduled).toBe(true);
     target.remove();
   });
 });
@@ -479,8 +479,8 @@ describe("Fez.morphdom - preserved component props", () => {
       onRefresh: (props) => {
         old._refreshProps = props;
       },
-      refresh: () => {
-        old._refreshCalled = true;
+      fezScheduleRender: () => {
+        old._renderScheduled = true;
       },
     };
     target.appendChild(old);
@@ -493,7 +493,7 @@ describe("Fez.morphdom - preserved component props", () => {
     expect(target.firstElementChild).toBe(old);
     expect(old.fez.props.value).toBe("b");
     expect(old.fez.props.removed).toBeUndefined();
-    expect(old._refreshCalled).toBe(true);
+    expect(old._renderScheduled).toBe(true);
     expect(old._refreshProps.value).toBe("b");
     target.remove();
   });
