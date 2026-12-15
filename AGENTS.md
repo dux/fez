@@ -315,7 +315,7 @@ Rules for wiring components into an app; the component rules are above.
 6. Pages and other components chosen at runtime: `<fez-component name={state.page} :props="state.query">fallback</fez-component>`.
    The same name keeps the child and hands it new props, a new name inserts the new tag, and an unregistered name shows the children.
 7. Style another component by its wrapper class `.<name>-fez`; its tag is replaced on mount.
-8. Scoped `<style>` rules reach into descendant components: in a component that renders others, never style bare tags or generic class names, and delete unused rules.
+8. Scoped `<style>` rules stop at the components a component renders (see "Scoped CSS"), except in browsers without a usable `@scope`, where they reach into them: in a component that renders others, still avoid styling bare tags or generic class names, and delete unused rules.
 9. Shared data goes in `globalState`, commands go to a `GLOBAL` component, and notifications use publish (see "Component communication").
 10. Check the result in a browser: stale props, double fetches and leaked styles all pass `fez compile`.
 
@@ -332,7 +332,8 @@ The `<head>` block holds plain HTML (`<link>`, `<script src>`, `<meta>`) that is
 
 The `<script>` block holds two kinds of code:
 
-1. **Module-level code** (before or after `class {}`) - imports, `Fez.head()` calls, shared variables and helper functions. Like `<script context="module">` in Svelte. Class methods close over them, and with the bundler plugin so does the template. Runtime-compiled templates (`<script fez>`, `<xmp fez>`, `Fez.compile`) run as `with (this)` and cannot see them: expose module data there via a class field or `state`.
+1. **Module-level code** (before or after `class {}`) - imports, `Fez.head()` calls, shared variables and helper functions. Like `<script context="module">` in Svelte. Class methods and the template close over them.
+   Runtime-compiled scripts (`<script fez>`, `<xmp fez>`, `<template fez>`, `Fez.compile`) run as classic code (`./src/fez/lib/runtime-module.js`): static imports become `await import()` (the component registers once they load; an imported name is bound once, not live), relative specifiers and `import.meta.url` resolve against the `.fez` file, and the template runs as `with (this)` in the script's scope, so a component member wins over a module-level name of the same name there.
 2. **Component class** - all component logic.
 
 The component class is the first anonymous `class {` in the script (a named `class Foo {` is ordinary module code); a script with no `class {` at all is the class body, wrapped in `class { }` for you.
@@ -534,6 +535,14 @@ Every class method (own and inherited FezBase ones) is bound to the instance at 
 ## Scoped CSS
 
 Every rule in `<style>` is nested under the component wrapper (`.fez.<name>-fez`) and flattened SCSS style, so nesting works in browsers without native CSS nesting.
+
+Where the browser has `@scope` (`Fez.css.scoped`: Chrome 118, Firefox 146, Safari 26.4), the component's rules go into one `@scope` block (`./src/fez/utils/flatten_css.js`) and stop at the components it renders:
+
+* They reach the component's own markup, including slot content it passes to a child (live slot or `<slot unwrap />`), `{@html}` it renders, and a child's root (`.ui-card-fez`); never a child's own markup.
+* A child's rules never reach the slot content it was handed: slot content keeps its owner in `fez-slot="<owner>"` on its top-level elements (`./src/fez/lib/slot-owner.js`).
+* Selectors and specificity stay the same; only the subject gets a weightless `:where(:scope, :scope *)`.
+* Without `@scope`, and in Safari 26.0-26.3 (every iOS 26.0-26.3 browser too), which skips `@scope` rules on `<input>` and `<textarea>`, the rules are plain descendant rules that also reach into child components.
+  `Fez.css.scoped` is read when a component registers its CSS; set it before components are defined to force either form.
 
 * `:global(...)` follows Svelte: the `:global` part is never scoped, the rest is.
   * `:global(.x) { }` alone escapes the component: `.x { }`.

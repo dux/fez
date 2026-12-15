@@ -21,6 +21,16 @@
 //     top level, with their inner blocks (from/to/50%) left untouched
 //   - statement at-rules (@import, @charset, `@layer a, b;`) are emitted first,
 //     as required, wherever they were written
+//
+// With `scope` (a component name), the rules of that component (selectors with
+// its `.fez.<name>-fez` root) go into one @scope block: its roots are the
+// component's wrapper and the slot content it handed to children
+// (lib/slot-owner.js), its limits the inside of other components and their
+// slot content. A rule reaches the component's own markup, wherever a child
+// placed it, and the root of a child, never a child's own markup. Selectors stay
+// as written; the subject gets `:where(:scope, :scope *)`, which matches every
+// element in scope and weighs nothing, but names :scope, so the engine does not
+// prepend `:where(:scope) ` (which would put the root out of reach).
 
 const CONDITIONAL = /^@(media|supports|container|layer|scope|document|starting-style)\b/i;
 const VERBATIM =
@@ -254,6 +264,57 @@ function resolve(parents, selector) {
 }
 
 // ---------------------------------------------------------------------------
+// @scope
+// ---------------------------------------------------------------------------
+
+const scopePrelude = (name) =>
+  `@scope (.fez.${name}-fez, [fez-slot="${name}"]) to (:scope .fez > *, :scope[fez-slot="${name}"]:not(.${name}-fez).fez > *, :scope [fez-slot]:not([fez-slot="${name}"]))`;
+
+const SUBJECT_IN_SCOPE = ':where(:scope, :scope *)';
+const PSEUDO_ELEMENT = /^(::|:(before|after|first-line|first-letter)\b)/i;
+
+// the selector with SUBJECT_IN_SCOPE on its subject compound, before a
+// pseudo-element (`.a::before` -> `.a:where(...)::before`)
+function inScope(selector) {
+  let depth = 0;
+  let quote = null;
+  let pseudo = -1;
+  for (let i = 0; i < selector.length; i++) {
+    const ch = selector[i];
+    if (quote) {
+      if (ch === quote) {
+        quote = null;
+      }
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === '(' || ch === '[') {
+      depth++;
+    } else if (ch === ')' || ch === ']') {
+      depth--;
+    } else if (!depth && /[\s>+~]/.test(ch)) {
+      pseudo = -1;
+    } else if (!depth && ch === ':' && pseudo < 0 && PSEUDO_ELEMENT.test(selector.slice(i))) {
+      pseudo = i;
+    }
+  }
+  const at = pseudo < 0 ? selector.length : pseudo;
+  return selector.slice(0, at) + SUBJECT_IN_SCOPE + selector.slice(at);
+}
+
+// a rule goes to the @scope block when its selector names the component root
+function emitRule(sink, conditions, selectors, declarations) {
+  const body = `{${declarations.join(';')};}`;
+  const scoped = sink.scope ? selectors.filter((s) => sink.scope.test(s)) : [];
+  const plain = scoped.length ? selectors.filter((s) => !scoped.includes(s)) : selectors;
+  if (plain.length) {
+    sink.rules.push(wrap(conditions, plain.join(',') + body));
+  }
+  if (scoped.length) {
+    sink.scoped.push(wrap(conditions, scoped.map(inScope).join(',') + body));
+  }
+}
+
+// ---------------------------------------------------------------------------
 // serialize
 // ---------------------------------------------------------------------------
 
@@ -272,7 +333,7 @@ function serialize(node, parents, conditions, sink) {
       // `.a { @media ... { color: red } }` - the declarations belong to .a
       const declarations = takeStatements(child, sink);
       if (declarations.length && parents.length) {
-        sink.rules.push(wrap(inner, `${parents.join(',')}{${declarations.join(';')};}`));
+        emitRule(sink, inner, parents, declarations);
       }
       serialize(child, parents, inner, sink);
       continue;
@@ -285,7 +346,7 @@ function serialize(node, parents, conditions, sink) {
     const resolved = resolve(parents, prelude);
     const declarations = takeStatements(child, sink);
     if (declarations.length) {
-      sink.rules.push(wrap(conditions, `${resolved.join(',')}{${declarations.join(';')};}`));
+      emitRule(sink, conditions, resolved, declarations);
     }
     serialize(child, resolved, conditions, sink);
   }
@@ -316,16 +377,24 @@ const wrap = (conditions, inner) => conditions.reduceRight((acc, cond) => `${con
 
 /**
  * @param {string} css - possibly nested CSS
+ * @param {{ scope?: string }} [options] - scope: the component name whose
+ *   rules go into its @scope block (see the file comment)
  * @returns {string} flat CSS
  */
-export default function flattenCss(css) {
+export default function flattenCss(css, { scope } = {}) {
   if (!css || !css.trim()) {
     return '';
   }
 
   const root = parse(css);
   // statement at-rules must come first in the sheet
-  const sink = { rules: [], verbatim: [], statements: [] };
+  const sink = {
+    rules: [],
+    scoped: [],
+    verbatim: [],
+    statements: [],
+    scope: scope ? new RegExp(`\\.fez\\.${scope}-fez(?![\\w-])`) : null,
+  };
   takeStatements(root, sink);
 
   // bare declarations at the top level have no selector to belong to; the
@@ -333,5 +402,8 @@ export default function flattenCss(css) {
   // block, where they are meaningless - drop them rather than emit broken CSS
   serialize(root, [], [], sink);
 
-  return [...sink.statements.map((s) => s + ';'), ...sink.verbatim, ...sink.rules].join('\n');
+  const scoped = sink.scoped.length ? [`${scopePrelude(scope)}{${sink.scoped.join('\n')}}`] : [];
+  return [...sink.statements.map((s) => s + ';'), ...sink.verbatim, ...sink.rules, ...scoped].join(
+    '\n',
+  );
 }

@@ -202,9 +202,11 @@ export default class FezBase {
 
     let attrs = {};
 
-    // Collect attributes
+    // Collect attributes; fez-slot marks slot content for scoped CSS, it is no prop
     for (const attr of node.attributes) {
-      attrs[attr.name] = attr.value;
+      if (attr.name !== 'fez-slot') {
+        attrs[attr.name] = attr.value;
+      }
     }
 
     // Evaluate :attr expressions. A template's :attr is a render slot reference

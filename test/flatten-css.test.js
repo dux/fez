@@ -109,3 +109,31 @@ describe("flattenCss", () => {
     expect(flattenCss(null)).toBe("");
   });
 });
+
+describe("flattenCss - @scope for a component", () => {
+  const PRELUDE =
+    '@scope (.fez.ui-x-fez, [fez-slot="ui-x"]) to (:scope .fez > *, :scope[fez-slot="ui-x"]:not(.ui-x-fez).fez > *, :scope [fez-slot]:not([fez-slot="ui-x"]))';
+  const scoped = (css) => flattenCss(css, { scope: "ui-x" }).replace(/\s+/g, " ").trim();
+
+  test("the component's rules keep their selectors inside one @scope block", () => {
+    expect(scoped(".fez.ui-x-fez { display: flex; .title { color: red; } &:hover { opacity: 1; } }")).toBe(
+      `${PRELUDE}{.fez.ui-x-fez:where(:scope, :scope *){display: flex;} .fez.ui-x-fez .title:where(:scope, :scope *){color: red;} .fez.ui-x-fez:hover:where(:scope, :scope *){opacity: 1;}}`,
+    );
+  });
+
+  test(":global rules, @keyframes and @import stay outside the block", () => {
+    const out = scoped('@import "/a.css"; .fez.ui-x-fez { :global(.dark) .b { color: red; } :global(.y) { color: blue; } @keyframes spin { to { opacity: 0; } } }');
+    expect(out).toStartWith('@import "/a.css"; @keyframes spin{to{opacity: 0;}} .y{color: blue;} @scope');
+    expect(out).toEndWith("{.dark .fez.ui-x-fez .b:where(:scope, :scope *){color: red;}}");
+  });
+
+  test("the subject marker goes before a pseudo-element, and @media wraps inside the block", () => {
+    expect(scoped(".fez.ui-x-fez { .a::before, a[title='x > y']:after { content: ''; } @media (width > 1px) { .b { color: red; } } }")).toBe(
+      `${PRELUDE}{.fez.ui-x-fez .a:where(:scope, :scope *)::before,.fez.ui-x-fez a[title='x > y']:where(:scope, :scope *):after{content: '';} @media (width > 1px){.fez.ui-x-fez .b:where(:scope, :scope *){color: red;}}}`,
+    );
+  });
+
+  test("a selector of another component is not taken in", () => {
+    expect(scoped(".fez.ui-x-fez-y .a { color: red; }")).toBe(".fez.ui-x-fez-y .a{color: red;}");
+  });
+});

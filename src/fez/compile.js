@@ -28,6 +28,7 @@ import { assertStyleScope } from './lib/validate.js';
 import { buildClassSource, trimTemplateLines } from './lib/class-source.js';
 import { decodeExpressionEntities } from './lib/template-compiler-lib.js';
 import { loadText } from './lib/request.js';
+import { lowerModuleSyntax } from './lib/runtime-module.js';
 
 const compileCache = new Map();
 
@@ -69,7 +70,14 @@ export default function compile(tagName, html) {
   if (arguments.length <= 1) {
     return compileBulk(tagName);
   }
+  return compileSource(tagName, html, document.baseURI);
+}
 
+/**
+ * Compile one component source; `base` is the URL its relative imports and
+ * import.meta.url resolve against (the .fez file, or the page).
+ */
+function compileSource(tagName, html, base) {
   // Build notice is never part of the component source shown to users
   html = stripGeneratedNotice(html);
 
@@ -113,7 +121,7 @@ export default function compile(tagName, html) {
   hideCustomElement(tagName);
 
   // Execute the class code
-  executeClassCode(tagName, classCode);
+  executeClassCode(tagName, classCode, base);
   compileCache.set(tagName, { html });
   return Fez.index[tagName]?.class;
 }
@@ -165,6 +173,7 @@ function compileFromUrl(url) {
     return;
   }
 
+  const base = new URL(url, document.baseURI).href;
   loadText(url)
     .then((content) => {
       const doc = new DOMParser().parseFromString(content, 'text/html');
@@ -182,12 +191,12 @@ function compileFromUrl(url) {
             console.error(`Fez: Invalid name "${name}". Must contain a dash.`);
             return;
           }
-          compile(name, definitionSource(el));
+          compileSource(name, definitionSource(el), base);
         });
       } else {
         // Single component, derive name from URL
         const name = Fez._.nameFromPath(url);
-        compile(name, content);
+        compileSource(name, content, base);
       }
     })
     .catch((error) => {
@@ -263,71 +272,54 @@ function generateClassCode(tagName, parts) {
     Fez.index.ensure(tagName).info = closeCustomTags(parts.info);
   }
 
-  return `${preamble};\n\nwindow.Fez('${tagName}', ${klass});\n${after}`;
+  // The script runs as one function: module code around the class, then the
+  // registration. FEZ_SCOPE compiles the template in that function (direct
+  // eval), so the template reads the script's module-level names like the
+  // bundler plugin's does.
+  return [
+    preamble,
+    `const __fez_class = ${klass};`,
+    after,
+    `__fez_class.FEZ_SCOPE = function (body) { return eval('(function () {' + body + '\\n})'); };`,
+    `window.Fez('${tagName}', __fez_class);`,
+  ].join('\n');
 }
 
+const IMPORTMAP_RE = /Fez\.head\(\s*\{\s*importmap\s*:\s*(\{[\s\S]*?\})\s*\}\s*\)\s*;?/g;
+
 /**
- * Execute generated class code
+ * Execute generated class code. Runs as classic code (see lib/runtime-module.js):
+ * with static imports it runs once they have loaded, and registers the
+ * component then.
  */
-function executeClassCode(tagName, code) {
-  // Module imports require script tag
-  if (code.includes('import ')) {
-    // Extract importmap and rewrite bare import specifiers to full URLs.
-    // We do BOTH:
-    //  1. Textual rewrite of the component's own `from 'spec'` imports
-    //  2. Install a real <script type="importmap"> so the browser can
-    //     resolve bare specifiers in TRANSITIVELY loaded modules (e.g.
-    //     three/addons/*.js fetched from a CDN that doesn't rewrite
-    //     bare imports).
-    const importmapRe = /Fez\.head\(\s*\{\s*importmap\s*:\s*(\{[\s\S]*?\})\s*\}\s*\)\s*;?/g;
-    const collectedImports = {};
-    let match;
-    while ((match = importmapRe.exec(code)) !== null) {
-      try {
-        const imports = evaluate('a runtime .fez importmap', `return ${match[1]}`)();
-        Object.assign(collectedImports, imports);
-        // Sort by length descending so "three/addons/" matches before "three"
-        const sorted = Object.entries(imports).sort((a, b) => b[0].length - a[0].length);
-        for (const [specifier, url] of sorted) {
-          const escaped = specifier.replace(/[.*+?^${}()|[\]\\\/]/g, '\\$&');
-          code = code.replace(new RegExp(`(from\\s+['"])${escaped}`, 'g'), `$1${url}`);
-        }
-      } catch (e) {
-        Fez._.consoleError(`importmap parse error: ${e.message}`);
-      }
-    }
-    // Remove the Fez.head({importmap:...}) calls
-    code = code.replace(importmapRe, '');
-
-    // Install / merge a page-level importmap so transitively loaded
-    // modules (e.g. CDN files that import 'three' internally) resolve.
-    if (Object.keys(collectedImports).length > 0) {
-      installImportmap(collectedImports);
-    }
-
-    // Wait for the module's import graph to resolve, then verify the
-    // component class actually registered. Avoids false positives on
-    // slow CDN module chains (esm.sh, jsdelivr).
-    Fez.head({ script: code }, (err) => {
-      if (err) {
-        Fez._.consoleError(`Template "${tagName}" module load failed: ${err.message || err}`);
-        return;
-      }
-      // Give the module's top-level code a microtask to register
-      queueMicrotask(() => {
-        if (!Fez.index[tagName]?.class) {
-          Fez._.consoleError(`Template "${tagName}" possible compile error.`);
-        }
-      });
-    });
-  } else {
+function executeClassCode(tagName, code, base) {
+  // Fez.head({ importmap }) maps the script's own bare specifiers, and is
+  // installed as the page importmap for modules those load in turn (three.js
+  // addons fetched from a CDN that does not rewrite bare imports)
+  const imports = {};
+  for (const match of code.matchAll(IMPORTMAP_RE)) {
     try {
-      evaluate('a runtime .fez compile', code)();
+      Object.assign(imports, evaluate('a runtime .fez importmap', `return ${match[1]}`)());
     } catch (e) {
-      Fez._.consoleError(`Template "${tagName}" compile error: ${e.message}`);
-      // eslint-disable-next-line no-console
-      console.log(code);
+      Fez._.consoleError(`importmap parse error: ${e.message}`);
     }
+  }
+  if (Object.keys(imports).length) {
+    code = code.replace(IMPORTMAP_RE, '');
+    installImportmap(imports);
+  }
+
+  const lowered = lowerModuleSyntax(code, base, imports);
+  const failed = (e) => {
+    Fez._.consoleError(`Template "${tagName}" compile error: ${e.message}`);
+    // eslint-disable-next-line no-console
+    console.log(lowered.code);
+  };
+  try {
+    const run = evaluate('a runtime .fez compile', lowered.code)();
+    run?.catch?.(failed);
+  } catch (e) {
+    failed(e);
   }
 }
 

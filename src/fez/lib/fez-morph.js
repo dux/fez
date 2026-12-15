@@ -6,6 +6,7 @@
  */
 
 import { nodeMorph } from './morph.js';
+import { markSlotContent, slotOwner } from './slot-owner.js';
 import { runTransition } from './transitions.js';
 
 /**
@@ -267,6 +268,8 @@ export default function attachMorph(Fez) {
     while (newNode.firstChild) {
       children.appendChild(newNode.firstChild);
     }
+    // the parent's children, marked like the ones the slot took at mount
+    markSlotContent(children, slotOwner(oldNode));
     nodeMorph(slot, children, fezMorphOpts);
   }
 

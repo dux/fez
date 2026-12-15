@@ -17,6 +17,7 @@ import { wrapRender } from './lib/template-compiler.js';
 import closeCustomTags from './lib/close-custom-tags.js';
 import FezBase from './instance.js';
 import { $ } from './lib/dollar.js';
+import { markSlotContent, slotOwner } from './lib/slot-owner.js';
 
 // =============================================================================
 // MAIN CONNECT FUNCTION
@@ -72,7 +73,8 @@ export default function connect(name, klass) {
     // compiled on first render: a component that never mounts never evaluates
     // code (the CSP build cannot, see lib/evaluate.js)
     let render;
-    klass.fezHtmlFunc = (ctx) => (render ||= createTemplate(klass.html, { name }))(ctx);
+    klass.fezHtmlFunc = (ctx) =>
+      (render ||= createTemplate(klass.html, { name, scope: klass.FEZ_SCOPE }))(ctx);
   }
 
   // Register CSS. Scoped block gets the component name so :fez resolves;
@@ -191,6 +193,10 @@ function ensureFezBase(Fez, name, klass) {
   if (klass.FEZ_TEMPLATE) {
     newKlass.FEZ_TEMPLATE = klass.FEZ_TEMPLATE;
   }
+  // a runtime-compiled script's scope for its template (compile.js)
+  if (klass.FEZ_SCOPE) {
+    newKlass.FEZ_SCOPE = klass.FEZ_SCOPE;
+  }
 
   // Handle HTML (can be string or function)
   if (instance.HTML) {
@@ -262,6 +268,8 @@ function connectNode(name, node) {
   const klass = Fez.index[name]?.class;
   const newNode = klass.createRootNode(node);
   newNode.classList.add('fez', `${name}-fez`);
+  // read while the tag still sits where its owner rendered it
+  const owner = slotOwner(node);
 
   // Replace custom element with component node
   node.parentNode.replaceChild(newNode, node);
@@ -286,6 +294,7 @@ function connectNode(name, node) {
   // move, and wait in _fezPendingChildren
   newNode._fezPendingChildren = [];
   fez.fezSlot(node, newNode);
+  markSlotContent(newNode, owner);
 
   newNode.fez = fez;
 
@@ -305,8 +314,9 @@ function connectNode(name, node) {
   // user, `fez-key` as the explicit opt-in for server-rendered HTML (a matched
   // component is preserved and gets a props refresh instead of destroy +
   // recreate, even when attrs or content changed), `fez-keep` for plain
-  // preservation. `fez-on` are the parent's precompiled handlers on this tag.
-  for (const attr of ['key', 'fez-key', 'fez-keep', 'fez-on']) {
+  // preservation. `fez-on` are the parent's precompiled handlers on this tag,
+  // `fez-slot` marks it as slot content of its owner (lib/slot-owner.js).
+  for (const attr of ['key', 'fez-key', 'fez-keep', 'fez-on', 'fez-slot']) {
     const value = node.getAttribute(attr);
     if (value) {
       newNode.setAttribute(attr, value);

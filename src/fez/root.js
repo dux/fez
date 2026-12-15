@@ -202,6 +202,18 @@ Fez.css = (text) => {
 Fez.css.extract = extractCss;
 
 /**
+ * Whether component CSS goes into @scope blocks, so a component's rules stop at
+ * the components it renders (see utils/flatten_css.js). @scope shipped in
+ * Chrome 118, Firefox 146 and Safari 17.4, but Safari 26.0-26.3 (and every iOS
+ * 26.0-26.3 browser) does not apply it to <input> and <textarea>; those and
+ * browsers without @scope get plain descendant rules, which also reach into
+ * child components. Read when a component registers its CSS.
+ */
+Fez.css.scoped =
+  typeof CSSScopeRule !== 'undefined' &&
+  !/Version\/26\.[0-3]\b|OS 26_[0-3]\b/.test(globalThis.navigator?.userAgent || '');
+
+/**
  * Register global CSS styles
  * @param {string|Function} cssClass - CSS text or function
  * @param {Object} opts - { name, wrap }
@@ -230,8 +242,9 @@ Fez.css.global = (cssClass, opts = {}) => {
 
   // Flatten here, not in the compiler: this is the one path every stylesheet
   // takes - both compile paths, component CSS() getters and public callers -
-  // and user mixins have already been expanded by this point.
-  return injectCss(flattenCss(text));
+  // and user mixins have already been expanded by this point. It also runs in
+  // the browser that shows the page, so it can pick @scope or the fallback.
+  return injectCss(flattenCss(text, { scope: Fez.css.scoped ? opts.name : null }));
 };
 
 // =============================================================================

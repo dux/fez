@@ -30,6 +30,11 @@ const cache = new Map();
  * @returns {Function} Render function (ctx) => html
  */
 export default function createTemplate(text, opts = {}) {
+  // A template compiled in a script's scope belongs to that script alone
+  if (opts.scope) {
+    return createTemplateCompiler(normalizeTemplateText(text, opts), opts);
+  }
+
   // Cache key includes opts: the same template text compiled for a different
   // component (name) or strict mode yields a different render function.
   const cacheKey = `${opts.name || ''}\u0000${opts.strict ? 1 : 0}\u0000${text}`;

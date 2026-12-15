@@ -1686,7 +1686,7 @@ Rules for wiring components into an app.
 5. Pass anything that changes as a prop. A `<slot />` component stays when its slot content changes and takes the new children in place; one with `<slot rebuild />` is mounted again.
 6. Pages and other components chosen at runtime: `<fez-component name={state.page} :props="state.query">fallback</fez-component>`.
 7. Style another component by its wrapper class `.<name>-fez`; its tag is replaced on mount.
-8. Scoped `<style>` rules reach into descendant components: in a component that renders others, never style bare tags or generic class names, and delete unused rules.
+8. Scoped `<style>` rules stop at the components a component renders (see "Styles"), except in browsers without a usable `@scope`, where they reach into them: in a component that renders others, still avoid styling bare tags or generic class names, and delete unused rules.
 9. Shared data goes in `globalState`, commands go to a `GLOBAL` component, and notifications use publish (see [Component communication](#component-communication-pick-the-channel)).
 10. Check the result in a browser: stale props, double fetches and leaked styles all pass `fez compile`.
 
@@ -1948,7 +1948,8 @@ A template can read:
 
 The bundler plugin compiles the template to module code inside the script's block, so a name resolves in this order: template locals (`{#each}` items, `{@const}`, arrow parameters), `state` / `props` / `globalState`, the script's module-level names, then the component's property when it has one, else a global.
 A name the template reads that is both a module-level name and a class member is a build error: write `fez.name` for the member, or rename one of them.
-Runtime-compiled components (`<script fez>`, `<xmp fez>`, `Fez.compile`) do not see module-level names: put lookup tables those templates read in a class field or in `state`.
+Runtime-compiled components (`<script fez>`, `<xmp fez>`, `<template fez>`, `Fez.compile`) see module-level names too: their template runs as `with (this)` in the script's scope, so there a component member wins over a module-level name of the same name (the plugin rejects that case).
+Their script runs as classic code: static imports become `await import()`, so the component registers once its imports load and an imported name is bound once (not a live binding); relative specifiers and `import.meta.url` resolve against the `.fez` file.
 
 Class field initializers run once per instance, so `cache = {}` is never shared and an arrow field `inc = () => this.state.n++` is bound to its instance.
 Fez also constructs the class once when it is registered, to read its config keys (`HTML`, `CSS`, `PROPS`, ...), so keep field initializers free of side effects.
@@ -2155,6 +2156,13 @@ Inside a scoped block, `:global(...)` works the Svelte way - the part inside it 
 | `:global(.dark) .btn { ... }` | `.dark .fez.<name>-fez .btn` - the global part sits above the scope |
 | `:global(html.dark) & .btn { ... }` | `html.dark .fez.<name>-fez .btn` - `&` places the scope |
 | `.x :global(.a, .b) { ... }` | one selector per list item |
+
+Where the browser has `@scope` (Chrome 118, Firefox 146, Safari 26.4; `Fez.css.scoped`), a component's scoped rules stop at the components it renders:
+
+* They reach the component's own markup, including the slot content it passes to a child (live slot or `<slot unwrap />`), `{@html}` it renders, and the root of a child (`.ui-card-fez`).
+* They never reach a child's own markup, and a child's rules never reach the slot content it was handed.
+* Selectors and specificity stay as in the table: the rules go into one `@scope (.fez.<name>-fez, [fez-slot="<name>"]) to (...)` block, and slot content carries `fez-slot="<owner>"` on its top-level elements.
+* Other browsers, and Safari 26.0-26.3 (every iOS 26.0-26.3 browser too), which skip `@scope` rules on `<input>` and `<textarea>`, get the rules as plain descendant rules that also reach into child components.
 
 * Commas inside quotes and brackets (`[data-x="a,b"]`) never split a selector list.
 * `@keyframes`, `@font-face`, `@property`, `@position-try`, `@view-transition` and friends are emitted at the top level, as written.

@@ -780,6 +780,13 @@ interface FezCss {
   extract(): string;
 
   /**
+   * Whether component CSS goes into @scope blocks (rules stop at child
+   * components) or plain descendant rules. Detected from the browser; read when
+   * a component registers its CSS.
+   */
+  scoped: boolean;
+
+  /**
    * Inject a stylesheet, deduped on its text. Without opts it goes in verbatim.
    * opts.name rewrites every :fez to .fez.<name>-fez; opts.wrap wraps the whole
    * sheet in :fez { } first. Without :fez (or wrap) nothing is scoped. (Compiled components use this internally - in

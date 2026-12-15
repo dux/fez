@@ -41,14 +41,16 @@ import evaluate from './evaluate.js';
  * @param {string} opts.name - Component name for error messages
  * @param {boolean} opts.strict - Throw compile and render errors
  * @param {boolean} opts.static - Skip browser-runtime template transforms
+ * @param {Function} [opts.scope] - turns a function body into a function in
+ *   the component script's scope (FEZ_SCOPE, see compile.js), so the template
+ *   reads its module-level names; without it the template sees only the
+ *   component and globals
  */
 export default function createTemplateCompiler(text, opts = {}) {
   try {
     const source = compileTemplateLiteral(text, opts);
-    const tplFunc = evaluate(
-      'a template',
-      `const fez = this;\nwith (this) {\nreturn \`${source}\`\n}`,
-    );
+    const body = `const fez = this;\nwith (this) {\nreturn \`${source}\`\n}`;
+    const tplFunc = opts.scope ? opts.scope(body) : evaluate('a template', body);
     return wrapRender((ctx) => tplFunc.call(ctx), opts, source);
   } catch (e) {
     if (opts.strict) {

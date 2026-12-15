@@ -649,3 +649,55 @@ test('a compiled template reads the module names of its script', async () => {
     await context.close();
   }
 });
+
+// A .fez loaded by URL compiles in the browser: its imports load relative to the
+// file, import.meta.url is the file, and the template reads module-level names.
+test('a runtime-compiled script reads its imports and module names in the template', async () => {
+  const files = {
+    'https://fez.test/': `<!DOCTYPE html><script>${fezCode}</script><rt-mod></rt-mod><rt-inline></rt-inline>
+<xmp fez="rt-inline">
+<script>
+  const PREFIX = 'inline'
+  class {
+    init() { this.state.n = 2 }
+  }
+  function twice(n) { return n * 2 }
+</script>
+<p class="inline">{PREFIX}-{twice(state.n)}</p>
+</xmp>
+<script fez="/c/rt-mod.fez"></script>`,
+    'https://fez.test/c/rt-mod.fez': `<script>
+  import label, { twice as double } from './lib/dep.js'
+  import * as dep from './lib/dep.js'
+  const FILE = import.meta.url
+  class {
+    init() { this.state.n = 3 }
+  }
+</script>
+<p class="mod">{label}-{double(state.n)}-{dep.twice(1)}-{FILE}</p>`,
+    'https://fez.test/c/lib/dep.js': `export default 'dep'; export const twice = (n) => n * 2;`,
+  };
+  const context = await newContext();
+  const page = await context.newPage();
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
+  await page.route('https://fez.test/**', (route) => {
+    const path = route.request().url();
+    route.fulfill({
+      status: files[path] ? 200 : 404,
+      contentType: path.endsWith('.js') ? 'text/javascript' : 'text/html',
+      body: files[path] || 'missing',
+    });
+  });
+  try {
+    await page.goto('https://fez.test/');
+    await page.waitForSelector('.mod');
+    await page.waitForSelector('.inline');
+    expect(await page.textContent('.inline')).toBe('inline-4');
+    expect(await page.textContent('.mod')).toBe('dep-6-2-https://fez.test/c/rt-mod.fez');
+    expect(errors).toEqual([]);
+  } finally {
+    await context.close();
+  }
+});
