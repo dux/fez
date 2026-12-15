@@ -30,17 +30,19 @@ Correctness bugs found on the way:
 
 Each step lands with tests, demo and `<info>` text where it adds a feature, and is checked against mail boss before release.
 
-1. Comparisons and docs.
+1. Comparisons and docs (done).
    * Browser regression test that renders comparisons in attributes, boolean attributes, `class:`, `:prop` and text through the plugin, a runtime `HTML` string, `<xmp fez>` and `<template fez>`.
    * DOM read-back decodes `&lt;` / `&gt;` / `&amp;` in quoted `:prop`, `class:` and `style:` values too.
    * Mail boss: correct the gotchas in `./AGENTS.md` and `./doc/frontend.md`.
-2. Render correctness.
+2. Render correctness (done).
    * Internal code schedules renders through `fezScheduleRender()`, never the overridable `refresh()`; `fez-bind` sets values without the public `val()`.
    * `RenderSlots` is transactional: a render writes to pending slots, `commitRender` swaps them in, and a render that does not commit drops them, so the DOM keeps resolving the values it was rendered with.
-3. One shared acorn parser for the plugin and `fez compile`.
-   * Normalize the anonymous `class {}` and body-only scripts before parsing, keeping source locations.
-   * Code after the class and `import.meta` work; `CSS` / `CSS_GLOBAL` / `HTML` become static assignments, which needs `connect.js` to read them from the class.
-   * Keep `<xmp fez>` definitions of one file isolated from each other.
+3. One shared acorn parser for the plugin and `fez compile` (done).
+   * `./src/fez/lib/script-module.js` parses the script as `export default class {` (a bare body is wrapped), keeping script line and column in errors.
+   * Code after the class and `import.meta` work; `CSS` / `CSS_GLOBAL` are static assignments in the module, which `connect.js` reads from the class.
+   * Imports are emitted one statement per binding; two `<xmp fez>` definitions binding one name to different imports is a build error, and an `export` in a script is one too.
+   * `fez compile` validates with the same parser and `-o` prints the module the plugin emits.
+   * The runtime compiler splits at the class's closing brace, so code after the class works there too.
 4. Templates see module scope.
    * The render function moves inside its component's block, so local `const` and functions resolve lexically.
    * Precedence: template locals, reserved Fez names, module bindings, component members, globals.

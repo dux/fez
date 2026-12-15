@@ -598,3 +598,31 @@ test('a render that throws does not hide the next :prop value from a kept child'
   );
   expect(result).toBe('b');
 });
+
+test('module code after the class runs, at runtime and in a compiled module', async () => {
+  const script = `<script>
+  class {
+    init() { this.state.v = helper() }
+  }
+  function helper() { return 'after' }
+</script>
+<p class="v">{state.v}</p>`;
+  const module = compileFileToModule(
+    'meta-x.fez',
+    script.replace("'after'", 'typeof import.meta.url'),
+  );
+  const context = await newContext();
+  const page = await context.newPage();
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  try {
+    await page.setContent(
+      `<script>${fezCode}</script><xmp fez="after-x">${script}</xmp><after-x></after-x><meta-x></meta-x><script type="module">${module}</script>`,
+    );
+    await page.waitForFunction(() => document.querySelectorAll('.v').length === 2);
+    expect(await page.$$eval('.v', (nodes) => nodes.map((n) => n.textContent))).toEqual(['after', 'string']);
+    expect(errors).toEqual([]);
+  } finally {
+    await context.close();
+  }
+});

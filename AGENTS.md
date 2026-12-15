@@ -79,9 +79,10 @@ import Button from './components/ui-button.fez'; // default export is the class
 - Component name comes from the filename (`ui-button.fez` -> `ui-button`); `<xmp fez="...">`
   files compile every definition, and the default export is the first one.
   An unclosed `<xmp fez="...">` is a build error.
-- Static imports (multi-line named imports included) are hoisted to the module top and deduped.
-  The rest of each component's module-level code gets its own block scope, so two components of one
-  file may both declare `const helper`.
+- The script is parsed as ES module code (acorn), the same way by the plugin and `fez compile`.
+  Static imports are hoisted to the module top as one statement per binding, deduped across the components of one file; two components binding one name to different imports is a build error.
+  The rest of each component's module-level code, before and after the class, gets its own block scope, so two components of one file may both declare `const helper`.
+  `import.meta` works, and an `export` in a component script is a build error (the class is the module's export).
 - A `<head>` block is emitted as `Fez.head("<html>")` before the component class is defined.
 - `minify` (default `false`; Vite defaults to `true` when `mode === 'production'`) drops
   `<info>` / `<demo>` metadata from the emitted module and minifies `<style>` blocks
@@ -139,7 +140,7 @@ fez compile path/to/component.fez
 fez compile path/to/one.fez path/to/two.fez
 fez compile 'path/to/**/*.fez'
 
-# Print the compiled JavaScript (Fez('name', class {...})) of each component
+# Print the ES module the bundler plugin emits for each file
 fez compile -o path/to/component.fez > compiled.js
 
 # Validate only the .fez template block with the Fez template compiler (files or globs)
@@ -326,10 +327,10 @@ An unclosed block is an error (`Unclosed <script> block`), and so is a `<slim>` 
 A `<style>` or `<script>` with template markup on both sides is part of the template, not a component block: its body is copied verbatim (braces are not expressions), so a JSON-LD `<script>` or a `<style>` inside `{#if}` works.
 The `<head>` block holds plain HTML (`<link>`, `<script src>`, `<meta>`) that is appended to `document.head` when the component is defined; its scripts are re-created so they run.
 
-The `<script>` block has two zones:
+The `<script>` block holds two kinds of code:
 
-1. **Module-level code** (BEFORE `class {}`) - imports, `Fez.head()` calls, shared variables. Like `<script context="module">` in Svelte. These bindings close over class methods, but template expressions cannot see them (templates run as `with (this)`). Expose module data to a template via a class field or `state`.
-2. **Component class** (MUST be the LAST thing in `<script>`) - all component logic. **NEVER put code after `class {}`**.
+1. **Module-level code** (before or after `class {}`) - imports, `Fez.head()` calls, shared variables and helper functions. Like `<script context="module">` in Svelte. These bindings close over class methods, but template expressions cannot see them (templates run as `with (this)`). Expose module data to a template via a class field or `state`.
+2. **Component class** - all component logic.
 
 The component class is the first anonymous `class {` in the script (a named `class Foo {` is ordinary module code); a script with no `class {` at all is the class body, wrapped in `class { }` for you.
 Class field initializers run once per instance, so `cache = {}` is never shared and an arrow field `inc = () => this.state.n++` is bound to its instance.
@@ -1822,7 +1823,7 @@ A component has one default slot. Named slots (`<slot name="header">`) are not s
 
 ## Common Mistakes to Avoid
 
-- **Putting `META` or other class properties outside `class {}`** - they MUST be inside the class body. Module-level code (imports, `Fez.head()`) goes before the class, everything else goes inside it.
+- **Putting `META` or other class properties outside `class {}`** - they MUST be inside the class body. Module-level code (imports, `Fez.head()`, helpers) goes around the class, everything else goes inside it.
 - Using React hooks (useState, useEffect)
 - **Confusing the wrapper with the first template child** - root-level declarations in a `<style>` block style the generated outer wrapper node, not the first element of your template:
   ```html

@@ -11,8 +11,9 @@ import { captureConsoleErrors, debugTemplateFunction, firstLine } from './templa
 import { locateSlimError, slimToFez } from '../src/fez/lib/slim.js';
 import { stripNodeWhitespace } from '../src/fez/lib/template-compiler-lib.js';
 import { stripTypeScript } from '../src/fez/lib/strip-types.js';
-import { splitScript, styleScopeErrors, IMPORT_RE } from '../src/fez/lib/validate.js';
-import { buildClassSource } from '../src/fez/lib/class-source.js';
+import { styleScopeErrors } from '../src/fez/lib/validate.js';
+import { parseComponentScript } from '../src/fez/lib/script-module.js';
+import { compileFileToModule } from '../src/fez/compile-module.js';
 
 const INFO = 'Compile Fez components and report errors';
 
@@ -47,7 +48,7 @@ ${INFO}
 
 Options:
   -h, --help            Show this help message
-  -o, --output          Output compiled JavaScript
+  -o, --output          Output the compiled ES module (what the bundler plugin emits)
   -d, --debug-template  Print generated template function body on template errors
   -t, --dump-template   Print the final Fez template of each component
                         (<slim> templates one node per line with source line numbers)
@@ -76,6 +77,7 @@ for (const filePath of input.files) {
     await compileFile(filePath, {
       debugTemplate: values['debug-template'],
       dumpTemplate: values['dump-template'],
+      output: values.output,
     }),
   );
 }
@@ -95,7 +97,7 @@ if (values.json) {
 } else if (values['dump-template']) {
   // the dump is the output
 } else if (values.output) {
-  process.stdout.write(results.flatMap((result) => result.compiled).join('\n'));
+  process.stdout.write(results.map((result) => result.compiled).join('\n'));
 } else {
   for (const result of results) {
     const detail = result.components === 1 ? '' : ` (${result.components} components)`;
@@ -143,7 +145,7 @@ function readSource(filePath) {
 async function compileFile(filePath, options = {}) {
   const source = readSource(filePath);
   if (source.error) {
-    return { file: filePath, errors: [source.error], compiled: [], dumps: [], components: 0 };
+    return { file: filePath, errors: [source.error], compiled: null, dumps: [], components: 0 };
   }
 
   const extracted = extractFezDefinitions(source.content);
@@ -161,23 +163,36 @@ async function compileFile(filePath, options = {}) {
     });
   }
 
-  const compiled = [];
   const dumps = [];
   for (const unit of units) {
-    const result = await compileUnit(filePath, unit, options);
-    errors.push(...result.errors);
-    if (result.compiled) {
-      compiled.push(result.compiled);
-    }
+    errors.push(...compileUnit(filePath, unit, options));
     if (options.dumpTemplate) {
       dumps.push(dumpTemplate(filePath, unit));
     }
   }
 
+  // The module the bundler plugin emits: catches what only shows across the
+  // file's components (conflicting imports), and is what -o prints
+  let compiled = null;
+  if (!errors.length) {
+    try {
+      compiled = compileFileToModule(path.resolve(filePath), source.content);
+    } catch (error) {
+      errors.push({ message: firstLine(error.message), file: filePath, kind: 'Module' });
+    }
+  }
+  if (compiled && options.output) {
+    const formatted = await formatCompiledJS(compiled, filePath);
+    if (formatted.error) {
+      errors.push(formatted.error);
+    }
+    compiled = formatted.code;
+  }
+
   return { file: filePath, errors, compiled, dumps, components: units.length };
 }
 
-async function compileUnit(filePath, unit, options) {
+function compileUnit(filePath, unit, options) {
   const errors = [];
   const componentName = unit.name;
   if (!componentName.includes('-')) {
@@ -212,7 +227,7 @@ async function compileUnit(filePath, unit, options) {
           (scriptBlock?.contentLine || 1) + unit.lineOffset + (location?.line ?? 1) - 1,
         column: location?.column,
       });
-      return { errors, compiled: null };
+      return errors;
     }
   }
 
@@ -241,70 +256,21 @@ async function compileUnit(filePath, unit, options) {
     ),
   );
 
-  if (errors.length) {
-    return { errors, compiled: null };
-  }
-
-  const formatted = await formatCompiledJS(generateCompiledJS(parsed, componentName), filePath);
-  if (formatted.error) {
-    return { errors: [formatted.error], compiled: null };
-  }
-  return { errors, compiled: formatted.code };
-}
-
-function validateScript(script, filePath, sourceLine) {
-  const errors = [];
-  if (!script.trim()) {
-    return errors;
-  }
-
-  const hasImports = /^\s*import\s+/m.test(script);
-  const { preamble, body, hasClass } = splitScript(script);
-
-  if (hasClass) {
-    const classBody = `class {\n${body}`;
-
-    if (preamble.trim()) {
-      // keep the line count, so errors still point at the right line
-      const withoutImports = preamble.replace(IMPORT_RE, (statement) => statement.replace(/[^\n]/g, ''));
-      if (withoutImports.trim()) {
-        try {
-          new Function(withoutImports);
-        } catch (error) {
-          if (!hasImports || !error.message.includes('import')) {
-            errors.push(scriptError(error, filePath, sourceLine));
-          }
-        }
-      }
-    }
-
-    if (classBody.trim()) {
-      try {
-        new Function(`(${classBody})`);
-      } catch (error) {
-        const preambleLines = preamble.split('\n').length;
-        errors.push(scriptError(error, filePath, sourceLine + preambleLines - 1));
-      }
-    }
-  } else {
-    try {
-      new Function(`(class {\n${script}\n})`);
-    } catch (error) {
-      errors.push(scriptError(error, filePath, sourceLine - 1));
-    }
-  }
-
   return errors;
 }
 
-function scriptError(error, filePath, lineOffset) {
-  const lineMatch = error.stack?.match(/<anonymous>:(\d+):(\d+)/);
-  const result = { message: error.message, file: filePath, kind: 'JavaScript' };
-  if (lineMatch) {
-    result.line = Math.max(1, Number(lineMatch[1]) + lineOffset - 1);
-    result.column = Number(lineMatch[2]);
+// Parsed as the module the bundler emits (lib/script-module.js); sourceLine is
+// the file line of the script's first line
+function validateScript(script, filePath, sourceLine) {
+  try {
+    parseComponentScript(script);
+    return [];
+  } catch (error) {
+    const { line, column } = error.location;
+    return [
+      { message: error.message, file: filePath, kind: 'JavaScript', line: sourceLine + line - 1, column },
+    ];
   }
-  return result;
 }
 
 function validateStyleScope(rawStyle, filePath, isGlobal, lineOffset) {
@@ -529,14 +495,6 @@ function reportErrors(errors) {
   } else {
     errors.forEach(printError);
   }
-}
-
-function generateCompiledJS(parsed, componentName) {
-  const klass = buildClassSource(parsed);
-
-  const { preamble, body } = splitScript(klass);
-  const classBody = `class {\n${body}`;
-  return `${preamble.trim() ? preamble.trim() + '\n\n' : ''}Fez('${componentName}', ${classBody})`;
 }
 
 async function formatCompiledJS(code, filePath) {

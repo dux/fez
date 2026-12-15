@@ -29,6 +29,13 @@ describe('splitScript', () => {
     expect(preamble).toContain('/ 2 / c');
   });
 
+  test('the class ends at its matching brace, module code may follow', () => {
+    const script = "const a = 1\nclass {\n  m() { return `}${'{'}` + /}/.source }\n}\nconst b = 2";
+    const { body, after } = splitScript(script);
+    expect(body).toBe("\n  m() { return `}${'{'}` + /}/.source }\n");
+    expect(after).toBe('\nconst b = 2');
+  });
+
   test('does not split on `class {` inside a regex literal', () => {
     const script = 'const re = /class {/\nclass {\n  init() {}\n}';
     expect(splitScript(script).preamble).toContain('/class {/');

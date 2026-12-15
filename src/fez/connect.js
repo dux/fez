@@ -176,14 +176,16 @@ function ensureFezBase(Fez, name, klass) {
     }
   }
 
-  // Handle CSS (can be string or function)
-  if (instance.CSS) {
-    newKlass.css = typeof instance.CSS === 'function' ? instance.CSS() : instance.CSS;
+  // CSS and CSS_GLOBAL: a field or a static (what compiled modules set), a
+  // string or a function returning one
+  const css = instance.CSS || klass.CSS;
+  if (css) {
+    newKlass.css = typeof css === 'function' ? css() : css;
   }
 
-  if (instance.CSS_GLOBAL) {
-    newKlass.cssGlobal =
-      typeof instance.CSS_GLOBAL === 'function' ? instance.CSS_GLOBAL() : instance.CSS_GLOBAL;
+  const cssGlobal = instance.CSS_GLOBAL || klass.CSS_GLOBAL;
+  if (cssGlobal) {
+    newKlass.cssGlobal = typeof cssGlobal === 'function' ? cssGlobal() : cssGlobal;
   }
 
   if (klass.FEZ_TEMPLATE) {

@@ -110,9 +110,10 @@ describe('fez compile', () => {
         .nothrow();
       const stdout = result.stdout.toString();
       expect(result.exitCode).toBe(0);
-      expect(stdout).toContain('<div>Body</div>');
+      expect(stdout).toContain('<div fez-key="0">Body</div>');
       expect(stdout).not.toContain('<head>');
-      expect(stdout).not.toContain('after-script.css');
+      // the head block is a Fez.head call, never template markup
+      expect(stdout).toContain(`Fez.head('<link rel="stylesheet" href="/after-script.css">');`);
     });
 
     test('preserves header elements in template HTML', async () => {
@@ -123,7 +124,7 @@ describe('fez compile', () => {
       expect(result.exitCode).toBe(0);
       expect(stdout).toContain('<header');
       expect(stdout).toContain('<nav');
-      expect(stdout).toContain('<div>Body</div>');
+      expect(stdout).toContain('>Body</div>');
     });
 
     test('wraps a plain <style> block in :fez', async () => {
@@ -132,7 +133,7 @@ describe('fez compile', () => {
         .nothrow();
       const stdout = result.stdout.toString();
       expect(result.exitCode).toBe(0);
-      expect(stdout).toContain('CSS = `:fez {');
+      expect(stdout).toMatch(/__fez_component_0\.CSS =\s+":fez \{/);
       expect(stdout).not.toContain('CSS_GLOBAL');
     });
 
@@ -142,7 +143,7 @@ describe('fez compile', () => {
         .nothrow();
       const stdout = result.stdout.toString();
       expect(result.exitCode).toBe(0);
-      expect(stdout).toContain('CSS_GLOBAL = `.app-card {');
+      expect(stdout).toMatch(/__fez_component_0\.CSS_GLOBAL =\s+"\.app-card \{/);
       // the global block must not pick up the component wrapper
       expect(stdout.split('CSS_GLOBAL')[1]).not.toContain(':fez');
     });
@@ -171,30 +172,53 @@ describe('fez compile', () => {
         .nothrow();
       const stdout = result.stdout.toString();
       expect(result.exitCode).toBe(0);
-      expect(stdout).toContain('CSS = `:fez {');
+      expect(stdout).toMatch(/__fez_component_0\.CSS =\s+":fez \{/);
       expect(stdout).toContain('background: gold;');
-      expect(stdout).toContain('CSS_GLOBAL = `');
+      expect(stdout).toMatch(/__fez_component_0\.CSS_GLOBAL =\s+"/);
       expect(stdout).toContain('border: 1px solid #ddd;');
     });
 
-    test('escapes backticks in scoped styles', async () => {
-      const result = await compileOutput(
-        'test-css-scoped-backtick.fez',
-        '<style>\n/* why it is `bg` */\n.x { color: red; }\n</style>\n<div class="x">x</div>',
-      );
+    test('keeps backticks in scoped and global styles', async () => {
+      for (const tag of ['<style>', '<style global>']) {
+        const result = await compileOutput(
+          'test-css-backtick.fez',
+          `${tag}\n/* why it is \`bg\` */\n.x { color: red; }\n</style>\n<div class="x">x</div>`,
+        );
 
-      expect(result.exitCode).toBe(0);
-      expect(result.stdout).toContain('why it is \\`bg\\`');
+        expect(result.exitCode).toBe(0);
+        expect(result.stdout).toContain('why it is `bg`');
+      }
     });
 
-    test('escapes backticks in global styles', async () => {
+    test('accepts module code after the class and import.meta', async () => {
       const result = await compileOutput(
-        'test-css-global-backtick.fez',
-        '<style global>\n/* why it is `bg` */\n.x { color: red; }\n</style>\n<div class="x">x</div>',
+        'test-after-class.fez',
+        "<script>\n  class {\n    init() { this.state.u = url }\n  }\n  const url = new URL('./x.svg', import.meta.url).href\n</script>\n<div>{state.u}</div>",
       );
 
       expect(result.exitCode).toBe(0);
-      expect(result.stdout).toContain('why it is \\`bg\\`');
+      expect(result.stdout).toContain('import.meta.url');
+    });
+
+    test('reports a script syntax error at its file line', async () => {
+      const file = fixture(
+        'test-js-error-line.fez',
+        ['<script>', '  const a = 1', '  class {', '    x = = 1', '  }', '</script>', '', '<div>x</div>'].join('\n'),
+      );
+      const result = await compile(file);
+
+      expect(result.exitCode).toBe(1);
+      expect(result.stderr).toContain(`${file}:4:`);
+      expect(result.stderr).toContain('JavaScript error: Unexpected token');
+    });
+
+    test('reports conflicting imports across the components of one file', async () => {
+      const def = (name, from) => `<xmp fez="${name}">\n<script>\n  import { a } from '${from}'\n  class {}\n</script>\n<p>x</p>\n</xmp>`;
+      const file = fixture('test-imports.fez', `${def('ui-one', './a.js')}\n${def('ui-two', './b.js')}`);
+      const result = await compile(file);
+
+      expect(result.exitCode).toBe(1);
+      expect(result.stderr).toContain('Module error: <ui-two> imports "a" differently than <ui-one>');
     });
 
     test('keeps CSS interpolation syntax literal', async () => {
@@ -204,7 +228,8 @@ describe('fez compile', () => {
       );
 
       expect(result.exitCode).toBe(0);
-      expect(result.stdout).toContain('\\${accent}');
+      expect(result.stdout).toContain('/* ${accent} */');
+      expect(result.stdout).not.toContain('`:fez');
     });
 
     test('preserves CSS backslashes through generated JavaScript', async () => {

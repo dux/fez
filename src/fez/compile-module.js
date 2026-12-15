@@ -8,17 +8,19 @@
  * The template itself is compiled into the module (`Klass.FEZ_TEMPLATE`), so the
  * browser evaluates no code from strings (see lib/template-precompile.js).
  *
- * The runtime `<script fez="...">` / `Fez.compile` path is unchanged; this is
- * the bundler entry used by the Vite and Rollup plugins.
+ * The bundler entry of the Vite and Rollup plugins, and what `fez compile`
+ * checks and prints. The runtime `<script fez="...">` / `Fez.compile` path is
+ * compile.js.
  */
 
 import path from 'node:path';
 import { extractFezDefinitions, formatSourceError, parseFezSource } from './lib/source-parser.js';
-import { assertStyleScope, splitScript, IMPORT_RE } from './lib/validate.js';
+import { assertStyleScope } from './lib/validate.js';
 import { stripTypeScript } from './lib/strip-types.js';
+import { parseComponentScript } from './lib/script-module.js';
 import { precompileTemplate } from './lib/template-precompile.js';
 import { locateSlimError } from './lib/slim.js';
-import { buildClassSource, trimTemplateLines } from './lib/class-source.js';
+import { trimTemplateLines } from './lib/class-source.js';
 import minifyCss from './lib/minify-css.js';
 
 function assertName(name) {
@@ -29,28 +31,8 @@ function assertName(name) {
   }
 }
 
-function assertScriptSyntax(name, script) {
-  if (!script.trim()) {
-    return;
-  }
-  const withoutImports = script.replace(IMPORT_RE, '');
-  const { preamble, body, hasClass } = splitScript(withoutImports);
-  // parsed for syntax errors only, never called
-  /* eslint-disable no-new-func */
-  try {
-    if (hasClass) {
-      if (preamble.trim()) {
-        new Function(preamble);
-      }
-      new Function(`return (class {${body})`);
-    } else {
-      new Function(`return (class {${body}})`);
-    }
-  } catch (error) {
-    throw new Error(`<${name}> script error: ${error.message}`);
-  }
-  /* eslint-enable no-new-func */
-}
+// `(line N, column M)`, counted from the start of the <script> content
+const at = (location) => (location ? ` (line ${location.line}, column ${location.column})` : '');
 
 // The template as module code (see lib/template-precompile.js), or null
 function compileTemplate(name, html, template) {
@@ -67,8 +49,9 @@ function compileTemplate(name, html, template) {
 }
 
 /**
- * Compile a single component into a JS module body. Returns
- * `{ preamble, classCode, registration }` strings, or throws on any error.
+ * Compile a single component. Returns its script parts (see
+ * lib/script-module.js), CSS, head, template and metadata, or throws on any
+ * error.
  */
 function compileUnit(name, source, { minify }) {
   const parts = parseFezSource(source, { dedentDocs: true });
@@ -77,32 +60,30 @@ function compileUnit(name, source, { minify }) {
   }
 
   assertName(name);
-  let klass = parts.script;
+  let script = parts.script;
   if (parts.scriptLang === 'ts') {
     try {
-      klass = stripTypeScript(klass);
+      script = stripTypeScript(script);
     } catch (error) {
-      const location = error.location;
-      throw new Error(
-        location
-          ? `${error.message} (line ${location.line}, column ${location.column})`
-          : error.message,
-      );
+      throw new Error(error.message + at(error.location));
     }
   }
-  assertScriptSyntax(name, klass);
+  let parsed;
+  try {
+    parsed = parseComponentScript(script);
+  } catch (error) {
+    throw new Error(`<${name}> script error: ${error.message}${at(error.location)}`);
+  }
   assertStyleScope(name, parts.style, false);
   assertStyleScope(name, parts.styleGlobal, true);
-  parts.html = trimTemplateLines(parts.html);
-  const template = compileTemplate(name, parts.html, parts.template);
+  const template = compileTemplate(name, trimTemplateLines(parts.html), parts.template);
 
+  let { style, styleGlobal } = parts;
   if (minify) {
-    parts.style = minifyCss(parts.style);
-    parts.styleGlobal = minifyCss(parts.styleGlobal);
+    style = minifyCss(style);
+    styleGlobal = minifyCss(styleGlobal);
   }
-  klass = buildClassSource({ ...parts, script: klass, html: '' });
 
-  const { preamble, body } = splitScript(klass);
   const metadata = [];
   if (!minify && parts.info?.trim()) {
     metadata.push(`Fez.index.ensure('${name}').info = ${JSON.stringify(parts.info)};`);
@@ -112,12 +93,49 @@ function compileUnit(name, source, { minify }) {
   }
 
   return {
-    preamble: preamble.trim(),
-    classBody: body,
+    ...parsed,
+    css: style?.trim() ? `:fez {\n${style}\n}` : '',
+    cssGlobal: styleGlobal?.trim() ? styleGlobal : '',
     head: parts.head?.trim() || '',
     template,
     registration: metadata.join('\n'),
   };
+}
+
+/**
+ * The import statements of every component, one per binding, so two components
+ * may import the same name. A name two components bind to different imports
+ * is an error: all imports share the module top.
+ */
+function importStatements(units) {
+  const statements = new Set();
+  const bound = new Map();
+  for (const { name, imports } of units) {
+    for (const { source, tail, specifiers } of imports) {
+      const from = `${JSON.stringify(source)}${tail ? ` ${tail}` : ''}`;
+      if (!specifiers.length) {
+        statements.add(`import ${from};`);
+      }
+      for (const { kind, imported, local } of specifiers) {
+        const binding =
+          kind === 'ImportDefaultSpecifier'
+            ? local
+            : kind === 'ImportNamespaceSpecifier'
+              ? `* as ${local}`
+              : `{ ${imported} as ${local} }`;
+        const statement = `import ${binding} from ${from};`;
+        const previous = bound.get(local);
+        if (previous && previous.statement !== statement) {
+          throw new Error(
+            `<${name}> imports "${local}" differently than <${previous.name}> in the same file; rename one of them`,
+          );
+        }
+        bound.set(local, { name, statement });
+        statements.add(statement);
+      }
+    }
+  }
+  return [...statements];
 }
 
 /**
@@ -136,45 +154,44 @@ export function compileFileToModule(filePath, source, options = {}) {
   if (errors.length) {
     throw new Error(formatSourceError(errors[0]));
   }
-  const units = definitions.length
-    ? definitions.map((definition) => ({ name: definition.name, source: definition.source }))
-    : [{ name: path.basename(filePath, '.fez'), source }];
+  const units = (
+    definitions.length
+      ? definitions.map((definition) => ({ name: definition.name, source: definition.source }))
+      : [{ name: path.basename(filePath, '.fez'), source }]
+  ).map((unit) => ({ name: unit.name, ...compileUnit(unit.name, unit.source, { minify }) }));
 
-  const imports = [];
   const classBlocks = [];
   const registrations = [];
-  const varNames = [];
-
   units.forEach((unit, index) => {
-    const compiled = compileUnit(unit.name, unit.source, { minify });
     const varName = `__fez_component_${index}`;
-    varNames.push(varName);
-    // imports go to the module top (deduped); the rest of each preamble gets a
-    // block of its own, so two components may both declare `const helper`
-    const preamble = compiled.preamble.replace(IMPORT_RE, (statement) => {
-      if (!imports.includes(statement.trim())) {
-        imports.push(statement.trim());
-      }
-      return '';
-    });
-    const head = compiled.head ? `Fez.head(${JSON.stringify(compiled.head)});\n` : '';
-    // the template sits outside the preamble block: like a runtime template it
+    const head = unit.head ? `Fez.head(${JSON.stringify(unit.head)});\n` : '';
+    // the template sits outside the script block: like a runtime template it
     // sees the component and globals, not the script's module-level names
-    const template = compiled.template
-      ? `${varName}.FEZ_TEMPLATE = { render: __fez_template_${index}, slotUnwrap: ${compiled.template.slotUnwrap}, slotLive: ${compiled.template.slotLive} };\n`
-      : '';
-    const render = compiled.template
-      ? `const __fez_template_${index} = ${compiled.template.code};\n`
-      : '';
+    const render = unit.template ? `const __fez_template_${index} = ${unit.template.code};\n` : '';
+    // the script gets a block of its own, so two components of one file may
+    // both declare `const helper`
+    const statics = [
+      unit.template &&
+        `${varName}.FEZ_TEMPLATE = { render: __fez_template_${index}, slotUnwrap: ${unit.template.slotUnwrap}, slotLive: ${unit.template.slotLive} };`,
+      unit.css && `${varName}.CSS = ${JSON.stringify(unit.css)};`,
+      unit.cssGlobal && `${varName}.CSS_GLOBAL = ${JSON.stringify(unit.cssGlobal)};`,
+    ].filter(Boolean);
     classBlocks.push(
-      `// --- ${unit.name} ---\nlet ${varName};\n${render}{\n${head}${preamble.trim()}\n${varName} = class {${compiled.classBody};\n}\n${template}`,
+      [
+        `// --- ${unit.name} ---\nlet ${varName};\n${render}{\n${head}${unit.before.trim()}`,
+        `${varName} = ${unit.klass};`,
+        `${unit.after.trim()}\n}`,
+        ...statics,
+        '',
+      ].join('\n'),
     );
     registrations.push(`Fez('${unit.name}', ${varName});`);
-    if (compiled.registration) {
-      registrations.push(compiled.registration);
+    if (unit.registration) {
+      registrations.push(unit.registration);
     }
   });
 
+  const imports = importStatements(units);
   const lines = [
     ...imports,
     imports.length ? '' : null,
@@ -185,7 +202,7 @@ export function compileFileToModule(filePath, source, options = {}) {
     '',
     ...registrations,
     '',
-    `export default ${varNames[0]};`,
+    `export default __fez_component_0;`,
     '',
   ].filter((line) => line !== null);
 

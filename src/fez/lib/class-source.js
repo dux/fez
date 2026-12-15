@@ -1,6 +1,6 @@
-// Assemble a component class source from parsed .fez parts. Shared by the
-// runtime compiler (compile.js), the bundler plugin (compile-module.js) and
-// `fez compile`, so all three emit the same class.
+// Assemble the component class source of the runtime compiler (compile.js)
+// from parsed .fez parts. The bundler plugin and `fez compile` emit modules
+// instead (compile-module.js).
 
 import { splitScript } from './validate.js';
 
@@ -28,32 +28,27 @@ export function trimTemplateLines(html) {
 }
 
 /**
- * Wrap a bare script body in `class { }` and append the CSS, CSS_GLOBAL and
- * HTML fields as template literals.
+ * Split the script around its anonymous class (a bare script is the class
+ * body) and append the CSS, CSS_GLOBAL and HTML fields to the class as
+ * template literals. Returns { preamble, klass, after }: the module code before
+ * the class, the class expression and the module code after it.
  */
 export function buildClassSource(parts) {
   const [style, styleGlobal, html] = [parts.style, parts.styleGlobal, parts.html].map((v) =>
     String(v || ''),
   );
-  let klass = parts.script || '';
-  if (!splitScript(klass).hasClass) {
-    klass = `class {\n${klass}\n}`;
-  }
+  const { preamble, body, after } = splitScript(parts.script || '');
 
-  // function replacer: the field source may contain `$&` and friends
-  const addField = (field) => {
-    klass = klass.replace(/\}\s*$/, () => `\n  ${field}\n}`);
-  };
-
+  const fields = [];
   if (style.trim()) {
-    addField(`CSS = \`:fez {\n${escapeTemplateLiteral(style)}\n}\``);
+    fields.push(`CSS = \`:fez {\n${escapeTemplateLiteral(style)}\n}\``);
   }
   if (styleGlobal.trim()) {
-    addField(`CSS_GLOBAL = \`${escapeTemplateLiteral(styleGlobal)}\``);
+    fields.push(`CSS_GLOBAL = \`${escapeTemplateLiteral(styleGlobal)}\``);
   }
   if (/\w/.test(html)) {
-    addField(`HTML = \`${escapeTemplateLiteral(html.trim())}\``);
+    fields.push(`HTML = \`${escapeTemplateLiteral(html.trim())}\``);
   }
 
-  return klass;
+  return { preamble, klass: `class {${body}\n  ${fields.join('\n  ')}\n}`, after };
 }

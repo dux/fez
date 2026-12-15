@@ -166,11 +166,22 @@ describe("class source", () => {
   });
 
   test("a style without a colon (@import) is kept", () => {
-    expect(buildClassSource({ styleGlobal: '@import "/css/app.css";' })).toContain('CSS_GLOBAL = `@import "/css/app.css";`');
+    expect(buildClassSource({ styleGlobal: '@import "/css/app.css";' }).klass).toContain('CSS_GLOBAL = `@import "/css/app.css";`');
   });
 
   test("$& in a field never acts as a replacement pattern", () => {
-    expect(buildClassSource({ html: "<p>$&</p>" })).toContain("HTML = `<p>\\$&</p>`");
+    expect(buildClassSource({ html: "<p>$&</p>" }).klass).toContain("HTML = `<p>\\$&</p>`");
+  });
+
+  test("module code after the class stays outside it", () => {
+    const { preamble, klass, after } = buildClassSource({
+      script: "const a = 1\nclass {\n  x = a\n}\nconst b = helper()\nfunction helper() { return '}' }",
+      style: ".x { color: red; }",
+    });
+    expect(preamble).toBe("const a = 1\n");
+    expect(klass).toStartWith("class {\n  x = a\n");
+    expect(klass).toContain("CSS = `:fez {");
+    expect(after).toBe("\nconst b = helper()\nfunction helper() { return '}' }");
   });
 
   test("line trimming keeps <pre> and <textarea> indentation", () => {
@@ -288,10 +299,61 @@ describe("compileFileToModule - imports, scopes and errors", () => {
 
   test("multi-line imports are hoisted once and each component gets its own scope", () => {
     const out = compileFileToModule("/x/two.fez", two);
-    expect(out.match(/from '\.\/dep\.js'/g).length).toBe(1);
-    expect(out.indexOf("import {")).toBe(0);
+    expect(out.match(/from "\.\/dep\.js"/g).length).toBe(1);
+    expect(out.indexOf('import { a as a } from "./dep.js";')).toBe(0);
     // two `const helper` declarations would be a SyntaxError in one scope
     expect(() => new Function(out.replace(/^import[\s\S]*?;?\n\n/, "").replace("export default", "return"))).not.toThrow();
+  });
+
+  test("an import statement that differs only in what else it binds is emitted once per binding", () => {
+    const source = two.replace("    a,\n  } from './dep.js'\n  const helper = 2", "    a, b,\n  } from \"./dep.js\"\n  const helper = 2");
+    const out = compileFileToModule("/x/two.fez", source);
+    expect(out.match(/^import .*$/gm)).toEqual(['import { a as a } from "./dep.js";', 'import { b as b } from "./dep.js";']);
+  });
+
+  test("two components binding one name to different imports is an error", () => {
+    const source = two.replace("  } from './dep.js'\n  const helper = 2", "  } from './other.js'\n  const helper = 2");
+    expect(() => compileFileToModule("/x/two.fez", source)).toThrow('<ui-two> imports "a" differently than <ui-one>');
+  });
+
+  test("side-effect, default, namespace and attribute imports keep their form", () => {
+    const out = compileFileToModule(
+      "/x/ui-i.fez",
+      "<script>\n  import './side.css'\n  import d, * as ns from './d.js'\n  import data from './data.json' with { type: 'json' }\n  class {}\n</script>\n<p>x</p>",
+    );
+    expect(out.match(/^import .*$/gm)).toEqual([
+      'import "./side.css";',
+      'import d from "./d.js";',
+      'import * as ns from "./d.js";',
+      "import data from \"./data.json\" with { type: 'json' };",
+    ]);
+  });
+
+  test("module code after the class and import.meta compile into the component's block", () => {
+    const out = compileFileToModule(
+      "/x/ui-after.fez",
+      "<script>\n  const url = new URL('./x.svg', import.meta.url).href\n  class {\n    init() { this.state.v = helper() }\n  }\n  function helper() { return url }\n</script>\n<p>{state.v}</p>",
+    );
+    expect(out).toContain("__fez_component_0 = class {\n  init() { this.state.v = helper() }\n};\nfunction helper() { return url }\n}");
+    expect(out).toContain("new URL('./x.svg', import.meta.url)");
+  });
+
+  test("an export in a component script is an error with its line", () => {
+    expect(() => compileFileToModule("/x/ui-e.fez", "<script>\n  class {}\n  export const x = 1\n</script>\n<p>x</p>")).toThrow(
+      "<ui-e> script error: export is not allowed in a component script: the component class is what the module exports (line 2, column 1)",
+    );
+  });
+
+  // positions count from the start of the (dedented) script content
+  test("script syntax errors point at the script line and column", () => {
+    // the class line itself, where the parse sees `export default class {`
+    expect(() => compileFileToModule("/x/ui-s.fez", "<script>\n  const a = 1\n  class { x = = 1 }\n</script>\n<p>x</p>")).toThrow(
+      "<ui-s> script error: Unexpected token (line 2, column 13)",
+    );
+    // a bare class body
+    expect(() => compileFileToModule("/x/ui-s.fez", "<script>\n  init() {}\n  x = = 1\n</script>\n<p>x</p>")).toThrow(
+      "<ui-s> script error: Unexpected token (line 2, column 5)",
+    );
   });
 
   test("an unclosed definition is an error, not a silent component", () => {

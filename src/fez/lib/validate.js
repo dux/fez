@@ -122,10 +122,10 @@ function skipRegex(script, i) {
   return i;
 }
 
-// Skip past a `${...}` expression inside a template literal, returning the
-// index of the matching `}`. Recurses into nested strings, templates and
-// comments so braces inside them never desynchronise the depth count.
-function skipTemplateExpression(script, i) {
+// From the `{` at i, the index of its matching `}` (a `${...}` expression, a
+// class body). Recurses into nested strings, templates and comments so braces
+// inside them never desynchronise the depth count.
+function findClosingBrace(script, i) {
   let depth = 0;
   while (i < script.length) {
     const c = script[i];
@@ -162,7 +162,7 @@ function skipTemplate(script, i) {
     } else if (c === '`') {
       return i;
     } else if (c === '$' && script[i + 1] === '{') {
-      i = skipTemplateExpression(script, i + 1);
+      i = findClosingBrace(script, i + 1);
     } else {
       i++;
     }
@@ -198,17 +198,20 @@ export function findAnonymousClass(script) {
   return null;
 }
 
-// Split a component script into its module-level preamble and the anonymous
-// class body. Returns { preamble, body, hasClass }; when no anonymous class is
-// present the whole script is the body (the implicit class-body form).
+// Split a component script around the anonymous class: the module code before
+// it, the class body between its braces and the module code after it. Returns
+// { preamble, body, after, hasClass }; when no anonymous class is present the
+// whole script is the body (the implicit class-body form).
 export function splitScript(script) {
   const found = findAnonymousClass(script);
   if (!found) {
-    return { preamble: '', body: script, hasClass: false };
+    return { preamble: '', body: script, after: '', hasClass: false };
   }
+  const close = findClosingBrace(script, found.end - 1);
   return {
     preamble: script.slice(0, found.index),
-    body: script.slice(found.end),
+    body: script.slice(found.end, close),
+    after: script.slice(close + 1),
     hasClass: true,
   };
 }
@@ -234,7 +237,3 @@ export function assertStyleScope(tagName, rawStyle, isGlobal) {
     throw new Error(`<${tagName}> style error: ${error.message}`);
   }
 }
-
-// A whole static import statement, multi-line named imports included
-// (dynamic `import(...)` is an expression and stays)
-export const IMPORT_RE = /^[ \t]*import\b(?!\s*\()[\s\S]*?['"][^'"\n]+['"][ \t]*;?[ \t]*$/gm;

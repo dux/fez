@@ -24,7 +24,7 @@ import {
   stripFezDefinitions,
   stripGeneratedNotice,
 } from './lib/source-parser.js';
-import { assertStyleScope, splitScript } from './lib/validate.js';
+import { assertStyleScope } from './lib/validate.js';
 import { buildClassSource, trimTemplateLines } from './lib/class-source.js';
 import { decodeExpressionEntities } from './lib/template-compiler-lib.js';
 import { loadText } from './lib/request.js';
@@ -251,7 +251,7 @@ function generateClassCode(tagName, parts) {
   assertStyleScope(tagName, parts.style, false);
   assertStyleScope(tagName, parts.styleGlobal, true);
 
-  const klass = buildClassSource(parts);
+  const { preamble, klass, after } = buildClassSource(parts);
 
   // Store demo content in index (close self-closing custom tags for innerHTML)
   if (parts.demo?.trim()) {
@@ -263,10 +263,7 @@ function generateClassCode(tagName, parts) {
     Fez.index.ensure(tagName).info = closeCustomTags(parts.info);
   }
 
-  // Wrap in Fez call. Split at the first anonymous class - splitScript skips
-  // `class {` inside strings/comments, so the preamble stays intact.
-  const { preamble: before, body: after } = splitScript(klass);
-  return `${before};\n\nwindow.Fez('${tagName}', class {\n${after})`;
+  return `${preamble};\n\nwindow.Fez('${tagName}', ${klass});\n${after}`;
 }
 
 /**

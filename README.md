@@ -61,7 +61,7 @@ fez compile --debug-template my-component.fez
 fez template --debug my-component.fez
 ```
 
-`-t` / `--dump-template` prints the final template each component compiles to (a `<slim>` template one node per line, with source line numbers), `-o` / `--output` prints the compiled JavaScript (`Fez('name', class {...})`) of each component, and `--json` prints errors as a JSON array for editors:
+`-t` / `--dump-template` prints the final template each component compiles to (a `<slim>` template one node per line, with source line numbers), `-o` / `--output` prints the ES module the bundler plugin emits for each file, and `--json` prints errors as a JSON array for editors:
 
 ```bash
 fez compile -t my-component.fez
@@ -1850,10 +1850,14 @@ import Button from './components/ui-button.fez'; // or import the class
 - `minify` (default `false`; the Vite plugin defaults it to `true` in production) drops
   `<info>` / `<demo>` metadata from the emitted module and strips comments and whitespace from
   `<style>` blocks (the nesting and style macros stay for the runtime).
-- Static imports (multi-line named imports included) are hoisted to the top of the module and
-  deduped across the components of one file.
-- Each component of a multi-component file gets its own block scope, so two components may both
-  declare `const helper`.
+- The script is parsed as ES module code, the same way by the plugin and `fez compile`.
+  Static imports are hoisted to the top of the module as one statement per binding and deduped
+  across the components of one file; two components binding one name to different imports is a
+  build error.
+- Each component of a multi-component file gets its own block scope for its module-level code,
+  before and after the class, so two components may both declare `const helper`.
+- `import.meta` works, and an `export` in a component script is a build error (the class is the
+  module's export).
 - A `<head>` block is emitted as `Fez.head("<html>")`, which appends it to `document.head`.
 - An unclosed `<xmp fez="...">` is a build error.
 - The template is compiled into the module as a render function, so the browser evaluates no template code from strings (required for the `@dinoreic/fez/csp` build).
