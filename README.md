@@ -1861,6 +1861,7 @@ import Button from './components/ui-button.fez'; // or import the class
 - A `<head>` block is emitted as `Fez.head("<html>")`, which appends it to `document.head`.
 - An unclosed `<xmp fez="...">` is a build error.
 - The template is compiled into the module as a render function, so the browser evaluates no template code from strings (required for the `@dinoreic/fez/csp` build).
+  It sits in the script's block, so it reads the script's module-level names (see "Template scope").
 - Relative `.fez` imports (`./`, `../`) resolve against the importing file; any other `.fez` specifier goes through the bundler's normal resolution.
 - Each loaded `.fez` file is registered with the watcher, so editing it rebuilds in watch mode (Vite 8 / Rolldown included).
 - The plugin emits no source maps for `.fez` modules.
@@ -1938,30 +1939,28 @@ import './components/ui-button.fez'
 
 Template expressions execute as `const fez = this; with (this) { ... }`, so a template can
 read anything on the component instance.
-The bundler plugin compiles the template to module code with the same lookup (a name is the component's property when it has one, else a global), so a template behaves the same in both paths (except that in the plugin path names the script imports also resolve) and needs no `new Function` in the browser.
 A template can read:
 
 - `state`, `props`, `globalState`
 - methods (`isMax()`, event handlers)
 - class fields (`SECTIONS = [...]`, `ICONS = {...}`)
+- with the bundler plugin, the script's module-level names: imports, `const` / `let`, functions and classes, before or after the class
 
-A module-level `const`/`let` is available to class methods (they close over module scope) but
-**not** to template expressions. Put lookup tables used by a template in a class field or in
-`state`.
+The bundler plugin compiles the template to module code inside the script's block, so a name resolves in this order: template locals (`{#each}` items, `{@const}`, arrow parameters), `state` / `props` / `globalState`, the script's module-level names, then the component's property when it has one, else a global.
+A name the template reads that is both a module-level name and a class member is a build error: write `fez.name` for the member, or rename one of them.
+Runtime-compiled components (`<script fez>`, `<xmp fez>`, `Fez.compile`) do not see module-level names: put lookup tables those templates read in a class field or in `state`.
 
 Class field initializers run once per instance, so `cache = {}` is never shared and an arrow field `inc = () => this.state.n++` is bound to its instance.
 Fez also constructs the class once when it is registered, to read its config keys (`HTML`, `CSS`, `PROPS`, ...), so keep field initializers free of side effects.
 
 ```html
 <script>
-  const ROWS = ['a', 'b']; // ok in methods, not in the template
-
-  class {
-    ROWS = ROWS; // expose module data to the template
-  }
+  const ROWS = ['a', 'b']; // the template reads it (bundler plugin)
+  class {}
+  function label(row) { return row.toUpperCase() }
 </script>
 
-{#each ROWS as row}<span>{row}</span>{/each}
+{#each ROWS as row}<span>{label(row)}</span>{/each}
 ```
 
 ## Component structure

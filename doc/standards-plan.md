@@ -43,10 +43,12 @@ Each step lands with tests, demo and `<info>` text where it adds a feature, and 
    * Imports are emitted one statement per binding; two `<xmp fez>` definitions binding one name to different imports is a build error, and an `export` in a script is one too.
    * `fez compile` validates with the same parser and `-o` prints the module the plugin emits.
    * The runtime compiler splits at the class's closing brace, so code after the class works there too.
-4. Templates see module scope.
-   * The render function moves inside its component's block, so local `const` and functions resolve lexically.
+4. Templates see module scope (done, bundler plugin).
+   * The render function sits inside its component's block, so imports, top-level `const` and functions resolve lexically.
    * Precedence: template locals, reserved Fez names, module bindings, component members, globals.
-   * Warn only on ambiguous uses; keep imports used only by templates through TypeScript stripping.
+   * A name the template reads that is both a module binding and a class member is a build error (not a warning: the precedence would change what it reads silently); `fez.name` picks the member.
+   * TypeScript stripping keeps imports only the template reads.
+   * Runtime-compiled templates still run as `with (this)`; they follow with step 6.
 5. CSS isolation, prototype only.
    * Compare compiler-generated ownership markers (Svelte style, parent ownership kept through slots) with `@scope`.
    * `@scope` cannot recover parent-owned slot content inside a child, changes specificity, and Safari 26.0-26.3 does not apply scoped rules to inputs and textareas.

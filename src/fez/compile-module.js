@@ -35,12 +35,12 @@ function assertName(name) {
 const at = (location) => (location ? ` (line ${location.line}, column ${location.column})` : '');
 
 // The template as module code (see lib/template-precompile.js), or null
-function compileTemplate(name, html, template) {
+function compileTemplate(name, html, template, moduleNames) {
   if (!/\w/.test(html)) {
     return null;
   }
   try {
-    return precompileTemplate(html, { name });
+    return precompileTemplate(html, { name, moduleNames });
   } catch (error) {
     const line = template.lang === 'slim' ? locateSlimError(html, template.map) : null;
     const message = `FEZ template compile error in <${name}>: ${error.message}`;
@@ -60,10 +60,13 @@ function compileUnit(name, source, { minify }) {
   }
 
   assertName(name);
+  const html = trimTemplateLines(parts.html);
   let script = parts.script;
   if (parts.scriptLang === 'ts') {
+    // esbuild drops an import nothing in the script reads; the template may read it
+    const keep = compileTemplate(name, html, parts.template)?.names;
     try {
-      script = stripTypeScript(script);
+      script = stripTypeScript(script, { keep });
     } catch (error) {
       throw new Error(error.message + at(error.location));
     }
@@ -76,7 +79,16 @@ function compileUnit(name, source, { minify }) {
   }
   assertStyleScope(name, parts.style, false);
   assertStyleScope(name, parts.styleGlobal, true);
-  const template = compileTemplate(name, trimTemplateLines(parts.html), parts.template);
+  const template = compileTemplate(name, html, parts.template, parsed.names);
+  // a name both the module and the class define resolves to the module's
+  // binding; the author says which one is meant
+  for (const use of template?.moduleUses || []) {
+    if (parsed.members.has(use)) {
+      throw new Error(
+        `<${name}> template reads "${use}", which is both a module-level name and a component member: write fez.${use} for the member, or rename one of them`,
+      );
+    }
+  }
 
   let { style, styleGlobal } = parts;
   if (minify) {
@@ -165,22 +177,21 @@ export function compileFileToModule(filePath, source, options = {}) {
   units.forEach((unit, index) => {
     const varName = `__fez_component_${index}`;
     const head = unit.head ? `Fez.head(${JSON.stringify(unit.head)});\n` : '';
-    // the template sits outside the script block: like a runtime template it
-    // sees the component and globals, not the script's module-level names
-    const render = unit.template ? `const __fez_template_${index} = ${unit.template.code};\n` : '';
     // the script gets a block of its own, so two components of one file may
-    // both declare `const helper`
+    // both declare `const helper`; the template sits in it, so it sees the
+    // script's module-level names
+    const template = unit.template
+      ? `${varName}.FEZ_TEMPLATE = { render: ${unit.template.code}, slotUnwrap: ${unit.template.slotUnwrap}, slotLive: ${unit.template.slotLive} };\n`
+      : '';
     const statics = [
-      unit.template &&
-        `${varName}.FEZ_TEMPLATE = { render: __fez_template_${index}, slotUnwrap: ${unit.template.slotUnwrap}, slotLive: ${unit.template.slotLive} };`,
       unit.css && `${varName}.CSS = ${JSON.stringify(unit.css)};`,
       unit.cssGlobal && `${varName}.CSS_GLOBAL = ${JSON.stringify(unit.cssGlobal)};`,
     ].filter(Boolean);
     classBlocks.push(
       [
-        `// --- ${unit.name} ---\nlet ${varName};\n${render}{\n${head}${unit.before.trim()}`,
+        `// --- ${unit.name} ---\nlet ${varName};\n{\n${head}${unit.before.trim()}`,
         `${varName} = ${unit.klass};`,
-        `${unit.after.trim()}\n}`,
+        `${unit.after.trim()}\n${template}}`,
         ...statics,
         '',
       ].join('\n'),

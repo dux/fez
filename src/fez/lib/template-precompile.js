@@ -6,7 +6,8 @@
 // The runtime compiler evaluates a template inside `with (this)`. Modules are
 // strict and have no `with`, so every free name of the generated code is
 // rewritten to the lookup `with` does: the component's property when it has
-// one, else the outer (global) binding.
+// one, else the outer (global) binding. Names the component's script module
+// binds are the exception: they resolve lexically.
 
 import { parseExpressionAt } from 'acorn';
 import closeCustomTags from './close-custom-tags.js';
@@ -42,26 +43,52 @@ const GLOBALS = new Set([
  * expression source. Called with the component as `this`, it returns the
  * HTML string. Throws on template errors.
  *
- * @returns {{ code: string, slotUnwrap: boolean, slotLive: boolean }}
+ * `moduleNames` are the bindings of the component's script module (imports,
+ * top-level declarations): the function is emitted inside that module's block,
+ * so they resolve lexically, after template locals and the names every
+ * component has (`state`, `props`, ...), before component members and globals.
+ *
+ * @returns {{ code: string, slotUnwrap: boolean, slotLive: boolean, names: Set<string>, moduleUses: Set<string> }}
+ *   `names`: every free name the template reads; `moduleUses`: those that are module names
  */
-export function precompileTemplate(html, { name } = {}) {
+export function precompileTemplate(html, { name, moduleNames } = {}) {
   const slot = slotTemplate(closeCustomTags(html.trim()));
   const text = normalizeTemplateText(slot.html, { name });
   const literal = compileTemplateLiteral(text, { name, strict: true, precompile: true });
-  const code = rewriteFreeNames(`function () {\nconst fez = this;\nreturn \`${literal}\`;\n}`);
-  return { code, slotUnwrap: slot.slotUnwrap, slotLive: slot.slotLive };
+  const rewritten = rewriteFreeNames(
+    `function () {\nconst fez = this;\nreturn \`${literal}\`;\n}`,
+    moduleNames,
+  );
+  return { ...rewritten, slotUnwrap: slot.slotUnwrap, slotLive: slot.slotLive };
 }
 
 /**
  * Rewrite the free names of a function expression source to `with (fez)`
- * lookups (see the file comment).
+ * lookups (see the file comment); `moduleNames` stay as written. Returns
+ * `{ code, names, moduleUses }` (see precompileTemplate).
  */
-export function rewriteFreeNames(code) {
+export function rewriteFreeNames(code, moduleNames = new Set()) {
   const root = parseExpressionAt(code, 0, { ecmaVersion: 'latest' });
   const edits = [];
   const scopes = [];
+  const names = new Set();
+  const moduleUses = new Set();
 
-  const free = (name) => !GLOBALS.has(name) && !scopes.some((scope) => scope.has(name));
+  // a free name the template resolves through the component (or a global);
+  // template locals, module names and builtins resolve on their own
+  const free = (name) => {
+    if (GLOBALS.has(name) || scopes.some((scope) => scope.has(name))) {
+      return false;
+    }
+    if (!OWN.has(name)) {
+      names.add(name);
+      if (moduleNames.has(name)) {
+        moduleUses.add(name);
+        return false;
+      }
+    }
+    return true;
+  };
   const has = (name) => `${JSON.stringify(name)} in fez`;
   const lookup = (name) =>
     OWN.has(name) ? `fez.${name}` : `(${has(name)} ? fez.${name} : ${name})`;
@@ -266,7 +293,7 @@ export function rewriteFreeNames(code) {
     out += code.slice(pos, edit.start) + edit.text;
     pos = edit.end;
   }
-  return out + code.slice(pos, root.end);
+  return { code: out + code.slice(pos, root.end), names, moduleUses };
 }
 
 // Names a function declares: params, var / let / const / function / class in
@@ -317,7 +344,7 @@ function functionScope(fn) {
   return names;
 }
 
-function patternNames(node, names) {
+export function patternNames(node, names) {
   switch (node?.type) {
     case 'Identifier':
       names.add(node.name);

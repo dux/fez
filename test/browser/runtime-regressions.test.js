@@ -626,3 +626,26 @@ test('module code after the class runs, at runtime and in a compiled module', as
     await context.close();
   }
 });
+
+test('a compiled template reads the module names of its script', async () => {
+  const module = compileFileToModule(
+    'scope-x.fez',
+    `<script>
+  const LABEL = 'module'
+  class {
+    init() { this.state.n = 2 }
+  }
+  function twice(n) { return n * 2 }
+</script>
+<p class="m">{LABEL}-{twice(state.n)}</p>`,
+  );
+  const context = await newContext();
+  const page = await context.newPage();
+  try {
+    await page.setContent(`<script>${fezCode}</script><scope-x></scope-x><script type="module">${module}</script>`);
+    await page.waitForSelector('.m');
+    expect(await page.textContent('.m')).toBe('module-4');
+  } finally {
+    await context.close();
+  }
+});

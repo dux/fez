@@ -174,8 +174,8 @@ const render = (html, ctx) => {
 describe('precompiled templates', () => {
   test('the module carries the render function, not the template source', () => {
     const code = compile(valid);
-    expect(code).toContain('const __fez_template_0 = function () {');
-    expect(code).toContain('__fez_component_0.FEZ_TEMPLATE = { render: __fez_template_0, slotUnwrap: false, slotLive: false };');
+    expect(code).toContain('__fez_component_0.FEZ_TEMPLATE = { render: function () {');
+    expect(code).toContain('slotUnwrap: false, slotLive: false };\n}');
     expect(code).not.toContain('HTML = ');
     expect(code).not.toMatch(/\bwith \(|new Function/);
   });
@@ -189,10 +189,46 @@ describe('precompiled templates', () => {
     expect(flags('<p>no slot</p>')).toEqual(['false', 'false']);
   });
 
-  test('the template does not see the script module names', () => {
-    const code = compile(valid.replace('{state.name}', '{GREETING}'));
-    expect(code.indexOf('const __fez_template_0')).toBeLessThan(code.indexOf("const GREETING = 'hi'"));
-    expect(code).toContain('("GREETING" in fez ? fez.GREETING : GREETING)');
+  test('module names resolve lexically, inside the script block', () => {
+    const code = compile(valid.replace('{state.name}', '{GREETING} {state.name} {other}'));
+    expect(code.indexOf("const GREETING = 'hi'")).toBeLessThan(code.indexOf('FEZ_TEMPLATE'));
+    expect(code).toContain('${Fez.util.htmlEscape(GREETING)}');
+    // not a module name: the component, else a global
+    expect(code).toContain('("other" in fez ? fez.other : other)');
+  });
+
+  test('a module name read by the template that the class also defines is an error', () => {
+    const source = `<script>
+  import { format } from './fmt.js'
+  class {
+    format(v) { return format(v) }
+  }
+</script>
+<p>{format(state.v)}</p>`;
+    expect(() => compile(source)).toThrow(
+      '<ui-test> template reads "format", which is both a module-level name and a component member: write fez.format for the member, or rename one of them',
+    );
+    expect(compile(source.replace('{format(state.v)}', '{fez.format(state.v)}'))).toContain('fez.format(fez.state.v)');
+  });
+
+  test('template locals and component names win over module names', () => {
+    const source = `<script>
+  const item = 'module', state = null
+  class {}
+</script>
+{#each state.items as item}<i>{item}</i>{/each}`;
+    const code = compile(source);
+    expect(code).toContain('fez.state.items');
+    expect(code).toContain('htmlEscape(item)');
+  });
+
+  test('a TypeScript import only the template reads is kept', () => {
+    const code = compile(
+      "<script lang=\"ts\">\n  import { label } from './labels'\n  import { Item } from './types'\n  class { item: Item | null = null }\n</script>\n<p>{label(state.n)}</p>",
+    );
+    expect(code).toContain('import { label as label } from "./labels";');
+    expect(code).not.toContain('./types');
+    expect(code).not.toContain('__FEZ_TS_KEEP__');
   });
 
   test('names resolve like `with (component)`: own property first, then global', () => {

@@ -17,6 +17,9 @@ import { findAnonymousClass } from './validate.js';
 const require = createRequire(import.meta.url);
 const PLACEHOLDER = '__FEZ_TS_CLASS__';
 const PLACEHOLDER_RE = /\bclass\s+__FEZ_TS_CLASS__\s*\{/;
+// A call that reads the names the template uses, so esbuild keeps their imports
+const KEEP = '__FEZ_TS_KEEP__';
+const KEEP_RE = /\n?__FEZ_TS_KEEP__\([^)]*\);?\n?/;
 // `class {` -> `class __FEZ_TS_CLASS__ {` shifts columns at/after the `{` by
 // the name plus its trailing space, on the declaration line only.
 const COLUMN_SHIFT = PLACEHOLDER.length + 1;
@@ -55,11 +58,14 @@ function tsError(error, baseLine, classLine) {
 /**
  * Strip TypeScript types from a component `<script>` body, preserving the
  * `class { ... }` delimiter so the caller can keep treating it as Fez script.
+ * esbuild drops an import nothing reads; the names in `keep` (what the
+ * template reads) count as read.
  *
  * @param {string} script
+ * @param {{ keep?: Iterable<string> }} [options]
  * @returns {string}
  */
-export function stripTypeScript(script) {
+export function stripTypeScript(script, { keep = [] } = {}) {
   if (!script.trim()) {
     return script;
   }
@@ -79,6 +85,12 @@ export function stripTypeScript(script) {
     baseLine = 1;
   }
 
+  // after the script, so no line of it moves
+  const kept = [...keep];
+  if (kept.length) {
+    moduleSource += `\n${KEEP}(${kept.join(', ')});`;
+  }
+
   let out;
   try {
     out = transpile(moduleSource);
@@ -86,5 +98,5 @@ export function stripTypeScript(script) {
     throw tsError(error, baseLine, classLine);
   }
 
-  return out.replace(PLACEHOLDER_RE, 'class {');
+  return out.replace(PLACEHOLDER_RE, 'class {').replace(KEEP_RE, '\n');
 }

@@ -91,7 +91,10 @@ import Button from './components/ui-button.fez'; // default export is the class
   page before the component modules, or the module throws `fez runtime not loaded`.
 - One plugin for both bundlers: Vite-only hooks (`enforce`, `configResolved`) are ignored by
   Rollup, so minify follows Vite's mode and is false for Rollup.
-- The template is compiled into the module as a render function with the same name lookup as the runtime `with (this)` (a component property when it has one, else a global), so the browser evaluates no template code.
+- The template is compiled into the module as a render function inside the script's block, so the browser evaluates no template code.
+  A name resolves to a template local, then `state` / `props` / `globalState`, then the script's module-level names (imports, top-level `const` / functions, before or after the class), then the component's property when it has one, else a global.
+  A name the template reads that is both a module-level name and a class member is a build error: write `fez.name` for the member, or rename one.
+  A `<script lang="ts">` keeps imports only the template reads.
   Every `on<event>` handler becomes a closure bound after the render and listed in one `fez-on="..."` attribute, so the DOM shows `fez-on` instead of `onclick`.
   A quoted handler still runs as a function body with `this` as the element.
 - Relative `.fez` imports (`./`, `../`) resolve against the importing file; other `.fez` specifiers go through the bundler's normal resolution.
@@ -329,7 +332,7 @@ The `<head>` block holds plain HTML (`<link>`, `<script src>`, `<meta>`) that is
 
 The `<script>` block holds two kinds of code:
 
-1. **Module-level code** (before or after `class {}`) - imports, `Fez.head()` calls, shared variables and helper functions. Like `<script context="module">` in Svelte. These bindings close over class methods, but template expressions cannot see them (templates run as `with (this)`). Expose module data to a template via a class field or `state`.
+1. **Module-level code** (before or after `class {}`) - imports, `Fez.head()` calls, shared variables and helper functions. Like `<script context="module">` in Svelte. Class methods close over them, and with the bundler plugin so does the template. Runtime-compiled templates (`<script fez>`, `<xmp fez>`, `Fez.compile`) run as `with (this)` and cannot see them: expose module data there via a class field or `state`.
 2. **Component class** - all component logic.
 
 The component class is the first anonymous `class {` in the script (a named `class Foo {` is ordinary module code); a script with no `class {` at all is the class body, wrapped in `class { }` for you.

@@ -10,12 +10,15 @@
 
 import { parse } from 'acorn';
 import { findAnonymousClass } from './validate.js';
+import { patternNames } from './template-precompile.js';
 
 const EXPORT = 'export default ';
 
 /**
  * @param {string} script - the component script (TypeScript already stripped)
- * @returns {{ imports: Array<{ source: string, tail: string, specifiers: Array<{ kind: string, imported: string, local: string }> }>, before: string, klass: string, after: string }}
+ * @returns {{ imports: Array<{ source: string, tail: string, specifiers: Array<{ kind: string, imported: string, local: string }> }>, before: string, klass: string, after: string, names: Set<string>, members: Set<string> }}
+ *   `names`: what the module binds (imports, top-level declarations);
+ *   `members`: the class's own instance fields and methods.
  *   Throws an Error with `location: { line, column }` (1-based, within the script) on bad syntax.
  */
 export function parseComponentScript(script) {
@@ -55,9 +58,15 @@ export function parseComponentScript(script) {
 
   const imports = [];
   const cuts = [];
+  const names = new Set();
   let component;
   for (const node of ast.body) {
-    if (node.type === 'ImportDeclaration') {
+    if (node.type === 'VariableDeclaration') {
+      node.declarations.forEach((declaration) => patternNames(declaration.id, names));
+    } else if (node.type === 'FunctionDeclaration' || node.type === 'ClassDeclaration') {
+      names.add(node.id.name);
+    } else if (node.type === 'ImportDeclaration') {
+      node.specifiers.forEach((s) => names.add(s.local.name));
       imports.push({
         source: node.source.value,
         // import attributes (`with { type: 'json' }`)
@@ -95,10 +104,19 @@ export function parseComponentScript(script) {
     return out + source.slice(from, to);
   };
 
+  const members = new Set();
+  for (const member of component.declaration.body.body) {
+    if (!member.static && !member.computed && member.key?.type === 'Identifier') {
+      members.add(member.key.name);
+    }
+  }
+
   return {
     imports,
     before: slice(0, component.start),
     klass: source.slice(component.declaration.start, component.declaration.end),
     after: slice(component.end, source.length),
+    names,
+    members,
   };
 }

@@ -334,7 +334,7 @@ describe("compileFileToModule - imports, scopes and errors", () => {
       "/x/ui-after.fez",
       "<script>\n  const url = new URL('./x.svg', import.meta.url).href\n  class {\n    init() { this.state.v = helper() }\n  }\n  function helper() { return url }\n</script>\n<p>{state.v}</p>",
     );
-    expect(out).toContain("__fez_component_0 = class {\n  init() { this.state.v = helper() }\n};\nfunction helper() { return url }\n}");
+    expect(out).toContain("__fez_component_0 = class {\n  init() { this.state.v = helper() }\n};\nfunction helper() { return url }\n__fez_component_0.FEZ_TEMPLATE");
     expect(out).toContain("new URL('./x.svg', import.meta.url)");
   });
 
