@@ -1,0 +1,64 @@
+<!-- generated from src: pages_src/root/[changelog]/2026-11-13-one-request-layer-and-fez-dollar.md | DO NOT EDIT OR READ THIS FILE -->
+<!doctype html>
+<html lang="en">
+  <head>
+    <base href="../">
+    <meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="description" content="Fez.request runs every request on XMLHttpRequest with upload progress, abort and nested data; Fez.fetch, pjax and the new jQuery-shaped Fez.$ all go through it.">
+<title>Fez - One request layer and Fez.$</title>
+<link rel="icon" href="fez.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700;12..96,800&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@300;400;500;600&display=swap" rel="stylesheet">
+<script src="fez.min.js"></script>
+
+  <script fez="site.fez"></script>
+
+  <script fez="fez/fez-control.fez"></script>
+
+
+<link rel="stylesheet" href="css/full.css">
+<link rel="stylesheet" href="css/site.css">
+
+  </head>
+  <body class="site">
+
+      <site-nav></site-nav>
+
+    <main id="pjax" class="pjax site-wrap site-text site-md">
+      <pre><code class="language-js">Fez.request.headers['x-csrf-token'] = token // same-origin requests only
+
+const res = await Fez.request({
+  method: 'POST',
+  url: '/api/assets/create',
+  data: { asset: { file, name: 'scan.pdf' } },   // a Blob anywhere -&gt; multipart
+  onUpload: (p) =&gt; (bar.value = p.percent),
+})
+if (!res.ok) showErrors(res.data)               // an error status resolves, it does not throw
+
+const $ = Fez.$
+$(document).on('click.menu', '.item', open)      // registering again replaces it
+$.post('/api/sort', { refs: ['a', 'b'] }).done((data) =&gt; {})
+</code></pre>
+<p><code>Fez.request</code> is the one remote-request primitive.
+It runs on <code>XMLHttpRequest</code>, so uploads report progress, every request can be aborted or time out, and the promise never rejects: <code>res.error</code> names a network failure, a timeout or an abort.
+Plain-object data is encoded Rails/Rack style by the new <code>Fez.param</code> (<code>refs[]=a</code>, <code>user[name]=x</code>), as multipart when it holds a file.
+<code>Fez.request.headers</code> are sent to the same origin only, so a CSRF token never leaks to a presigned upload URL.</p>
+<p><code>Fez.$</code> is a small jQuery-shaped DOM layer: selection, traversal, classes, attributes, insertion and namespaced, delegated events.
+Fez never assigns <code>window.$</code>; an app opts in with <code>window.$ = Fez.$</code>.
+<code>on()</code> keeps one handler per node, event and key, so a script that pjax runs again does not stack handlers.
+<code>$.ajax</code>, <code>$.get</code> and <code>$.post</code> run on <code>Fez.request</code> and return its promise plus <code>.done</code>, <code>.fail</code> and <code>.always</code>.
+<code>this.$root</code> is now always a <code>Fez.$</code> set.</p>
+<p>Breaking changes:</p>
+<ul>
+<li><code>Fez.clearFetchCache()</code> is removed, use <code>Fez.request.clearCache()</code>.</li>
+<li><code>Fez.fetch</code> POST data is urlencoded with bracket names instead of flat <code>FormData</code> (multipart only when it holds a file), PUT and DELETE now send their data, and a network failure or timeout rejects too.</li>
+<li>Pjax requests go through <code>Fez.request</code>; <code>Fez.pjax.requests</code> holds request promises with <code>abort()</code> instead of <code>AbortController</code>s.</li>
+</ul>
+    </main>
+
+      <site-footer></site-footer>
+
+  </body>
+</html>

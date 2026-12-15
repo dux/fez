@@ -1,3 +1,41 @@
+- title: "A smaller Fez root: Fez.url, Fez.util, Fez.css and Fez.req"
+  description: "URL state became one parse-and-build helper, utilities and CSS helpers moved into namespaces, Fez.request became Fez.req and Fez.fetch is gone."
+  date: 2026-11-17
+  slug: a-smaller-fez-root
+  author: Dino Reic
+  authors:
+    - name: Dino Reic
+      url: https://github.com/dux
+  tags:
+    - url
+    - request
+    - api
+  format: md
+  collection: changelog
+  layout: default
+  url: /changelog/2026-11-17-a-smaller-fez-root.html
+  href: /changelog/2026-11-17-a-smaller-fez-root.html
+  base: ../
+  source_path: "[changelog]/2026-11-17-a-smaller-fez-root.md"
+- title: One request layer and Fez.$
+  description: "Fez.request runs every request on XMLHttpRequest with upload progress, abort and nested data; Fez.fetch, pjax and the new jQuery-shaped Fez.$ all go through it."
+  date: 2026-11-13
+  slug: one-request-layer-and-fez-dollar
+  author: Dino Reic
+  authors:
+    - name: Dino Reic
+      url: https://github.com/dux
+  tags:
+    - request
+    - dom
+    - pjax
+  format: md
+  collection: changelog
+  layout: default
+  url: /changelog/2026-11-13-one-request-layer-and-fez-dollar.html
+  href: /changelog/2026-11-13-one-request-layer-and-fez-dollar.html
+  base: ../
+  source_path: "[changelog]/2026-11-13-one-request-layer-and-fez-dollar.md"
 - title: Fez 0.7 keeps one store per instance
   description: "this.local is gone: this.state is read-tracked, so a write re-renders only when the last render read that key, and fez:this refs land in state."
   date: 2026-09-04

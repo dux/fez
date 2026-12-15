@@ -7,6 +7,7 @@ fez/demo-hash-route
 fez/demo-hash-state
 fez/demo-kitchen-sink
 fez/demo-slim
+fez/demo-url
 fez/fez-control
 fez/fez-demo-nav
 fez/image-preview

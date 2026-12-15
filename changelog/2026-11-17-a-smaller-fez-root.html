@@ -1,0 +1,56 @@
+<!-- generated from src: pages_src/root/[changelog]/2026-11-17-a-smaller-fez-root.md | DO NOT EDIT OR READ THIS FILE -->
+<!doctype html>
+<html lang="en">
+  <head>
+    <base href="../">
+    <meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="description" content="URL state became one parse-and-build helper, utilities and CSS helpers moved into namespaces, Fez.request became Fez.req and Fez.fetch is gone.">
+<title>Fez - A smaller Fez root: Fez.url, Fez.util, Fez.css and Fez.req</title>
+<link rel="icon" href="fez.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700;12..96,800&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@300;400;500;600&display=swap" rel="stylesheet">
+<script src="fez.min.js"></script>
+
+  <script fez="site.fez"></script>
+
+  <script fez="fez/fez-control.fez"></script>
+
+
+<link rel="stylesheet" href="css/full.css">
+<link rel="stylesheet" href="css/site.css">
+
+  </head>
+  <body class="site">
+
+      <site-nav></site-nav>
+
+    <main id="pjax" class="pjax site-wrap site-text site-md">
+      <pre><code class="language-js">Fez.url('/boards/x/pri:3?q=a#/logs?app=shop').pqs('pri')   // '3'
+Fez.url.qs('page', 2).push()                               // the current page, history only
+Fez.load(Fez.url.pqs('pri', null))                         // navigate with a builder
+
+Fez.util.htmlEscape(text)
+Fez.css.global('.card { padding: 8px; }')
+const res = await Fez.req('/api/stats', { cache: 300 })
+</code></pre>
+<p><code>Fez.url(href)</code> parses and builds any URL part by part: <code>proto</code>, <code>host</code>, <code>port</code>, <code>path</code>, <code>pqs</code> (trailing <code>/key:value</code> segments), <code>qs</code>, <code>hpath</code>, <code>hqs</code> and <code>anchor</code>.
+A method reads with a key and writes with a value; writes chain and finish with <code>push()</code>, <code>replace()</code> or <code>String(...)</code>.
+<code>Fez.url.qs(...)</code> is the same call on the current page.</p>
+<p>Breaking changes:</p>
+<ul>
+<li><code>Fez.qs</code>, <code>Fez.hash</code>, <code>Fez.hpath</code> and <code>Fez.hqs</code> are removed; use <code>Fez.url.qs</code>, <code>Fez.url.hqs</code>, <code>Fez.url.hpath</code> and <code>Fez.url.hqs</code>. <code>hpath()</code> now returns the whole route path (<code>'/logs'</code>), not its last segment.</li>
+<li><code>Fez.request</code> is <code>Fez.req</code>, and <code>Fez.param</code> is <code>Fez.req.param</code>. <code>Fez.fetch</code> is removed; use <code>Fez.req(url, { cache: 300 })</code>.</li>
+<li>Helpers moved into <code>Fez.util</code>: <code>htmlEscape</code>, <code>htmlAttr</code>, <code>jsEscape</code>, <code>styleProp</code>, <code>isTrue</code>, <code>isTruthy</code>, <code>typeof</code>, <code>toPairs</code>, <code>throttle</code>, <code>fnv1</code>, <code>uid</code>, <code>darkenColor</code>, <code>lightenColor</code>, <code>untilTrue</code>, <code>onReady</code>, <code>activateNode</code> and <code>animateSize</code>.</li>
+<li>CSS helpers are <code>Fez.css(text)</code>, <code>Fez.css.global</code>, <code>Fez.css.mixin</code> and <code>Fez.css.extract</code> (were <code>cssClass</code>, <code>globalCss</code>, <code>cssMixin</code>, <code>extractCss</code>).</li>
+<li><code>Fez.dump</code> and <code>Fez.highlightAll</code> are <code>Fez.dev.dump</code> and <code>Fez.dev.highlightAll</code>.</li>
+<li>Runtime internals moved under <code>Fez._</code>.</li>
+</ul>
+<p><code>fez refactor</code> reports every removed name with its replacement.</p>
+    </main>
+
+      <site-footer></site-footer>
+
+  </body>
+</html>

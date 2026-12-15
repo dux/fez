@@ -1,4 +1,4 @@
-// v: 4.1.1 | AGENTS: https://raw.githubusercontent.com/dux/fez/refs/heads/main/AGENTS.md
+// v: 4.2.6 | AGENTS: https://raw.githubusercontent.com/dux/fez/refs/heads/main/AGENTS.md
 var __defProp = Object.defineProperty;
 var __getOwnPropNames = Object.getOwnPropertyNames;
 var __esm = (fn, res) => function __init() {
@@ -108,7 +108,7 @@ function getLoopItemVars(binding, objectPairs = false) {
 function buildCollectionExpr(collection, binding) {
   const parsed = parseLoopBinding(binding);
   if (parsed.isDestructured && parsed.params.length === 2) {
-    return `Fez.toPairs(${collection})`;
+    return `Fez.util.toPairs(${collection})`;
   }
   if (parsed.isDestructured || parsed.params.length >= 3) {
     return `((_c)=>Array.isArray(_c)?_c:(_c&&typeof _c==="object")?Object.entries(_c):[])(${collection})`;
@@ -303,10 +303,19 @@ function mapTags(text, fn) {
 }
 function decodeExpressionEntities(text) {
   const raw = [];
-  const masked = text.replace(RAW_TEXT_RE, (block) => {
+  const keep = (block) => {
     raw.push(block);
     return `\0${raw.length - 1}\0`;
-  });
+  };
+  const masked = text.replace(RAW_TEXT_RE, keep).replace(
+    DIRECTIVE_ATTR_RE,
+    (_, head, quote, value) => keep(
+      head + quote + value.replace(
+        /&(?:lt|gt|amp|quot|#39);/g,
+        (e) => ENTITIES[e] === quote ? e : ENTITIES[e]
+      ) + quote
+    )
+  );
   let out = "";
   let pos = 0;
   while (pos < masked.length) {
@@ -393,7 +402,7 @@ function stripNodeWhitespace(text) {
     return kept.some(([from, to]) => start >= from && start < to) ? gap : lead;
   });
 }
-var JS_GLOBALS, JS_KEYWORDS, COMPONENT_NAMES, ENTITIES, RAW_TEXT_RE, PRESERVE_WHITESPACE_RE, NODE_GAP_RE;
+var JS_GLOBALS, JS_KEYWORDS, COMPONENT_NAMES, ENTITIES, RAW_TEXT_RE, DIRECTIVE_ATTR_RE, PRESERVE_WHITESPACE_RE, NODE_GAP_RE;
 var init_template_compiler_lib = __esm({
   "src/fez/lib/template-compiler-lib.js"() {
     JS_GLOBALS = /* @__PURE__ */ new Set([
@@ -471,6 +480,7 @@ var init_template_compiler_lib = __esm({
     COMPONENT_NAMES = /* @__PURE__ */ new Set(["state", "props", "globalState"]);
     ENTITIES = { "&lt;": "<", "&gt;": ">", "&amp;": "&", "&quot;": '"', "&#39;": "'" };
     RAW_TEXT_RE = /<(script|style)\b[\s\S]*?<\/\1\s*>/gi;
+    DIRECTIVE_ATTR_RE = /(\s(?::|class:|style:)[\w-]+=)(["'])([\s\S]*?)\2/g;
     PRESERVE_WHITESPACE_RE = /<(pre|textarea)\b[\s\S]*?<\/\1\s*>/gi;
     NODE_GAP_RE = /(>|\{(?:[#:/]|@const\s)[^{}]*\})\s+(?=<|\{(?:[#:/]|@const\s))/g;
   }
@@ -485,6 +495,219 @@ var init_evaluate = __esm({
   }
 });
 
+// src/fez/lib/request.js
+function request(url, opts) {
+  const o = typeof url === "string" ? { ...opts, url } : { ...url };
+  const method = (o.method || "GET").toUpperCase();
+  if (!o.cache || method !== "GET") {
+    return send(o);
+  }
+  const key = `${o.url}\0${o.data == null ? "" : queryString(o.data)}`;
+  const hit = cache2.get(key);
+  if (hit && hit.expires > Date.now()) {
+    const promise = Promise.resolve(hit.res);
+    promise.abort = () => {
+    };
+    promise.xhr = hit.res.xhr;
+    return promise;
+  }
+  let req = inflight.get(key);
+  if (!req) {
+    req = send(o);
+    inflight.set(key, req);
+    req.then((res) => {
+      inflight.delete(key);
+      if (res.ok) {
+        if (cache2.size >= CACHE_MAX) {
+          cache2.delete(cache2.keys().next().value);
+        }
+        cache2.set(key, { res, expires: Date.now() + o.cache * 1e3 });
+      }
+    });
+  }
+  return req;
+}
+var CACHE_MAX, cache2, inflight, isBlob, isRaw, pairs, param, queryString, encodeBody, sameOrigin, parseHeaders, progress, send, loadText;
+var init_request = __esm({
+  "src/fez/lib/request.js"() {
+    CACHE_MAX = 100;
+    cache2 = /* @__PURE__ */ new Map();
+    inflight = /* @__PURE__ */ new Map();
+    isBlob = (v) => typeof Blob !== "undefined" && v instanceof Blob;
+    isRaw = (v) => typeof v === "string" || isBlob(v) || v instanceof ArrayBuffer || typeof FormData !== "undefined" && v instanceof FormData || typeof URLSearchParams !== "undefined" && v instanceof URLSearchParams;
+    pairs = (obj, scope, out = []) => {
+      const isArr = Array.isArray(obj);
+      for (const k in obj) {
+        let v = obj[k];
+        if (v instanceof Date) {
+          v = v.toISOString();
+        }
+        const nested = v != null && typeof v === "object" && !isBlob(v);
+        const key = scope ? `${scope}[${isArr && !nested ? "" : k}]` : k;
+        if (nested) {
+          pairs(v, key, out);
+        } else {
+          out.push([key, v == null ? "" : v]);
+        }
+      }
+      return out;
+    };
+    param = (obj) => pairs(obj).map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`).join("&");
+    queryString = (data) => {
+      if (typeof data === "string") {
+        return data.replace(/^\?/, "");
+      }
+      if (isRaw(data)) {
+        return new URLSearchParams(data).toString();
+      }
+      return param(data);
+    };
+    encodeBody = (data, json) => {
+      if (data == null) {
+        return [null];
+      }
+      if (json) {
+        return [JSON.stringify(data), "application/json"];
+      }
+      if (isRaw(data)) {
+        return [data];
+      }
+      const list = pairs(data);
+      if (list.some(([, v]) => isBlob(v))) {
+        const form = new FormData();
+        list.forEach(([k, v]) => form.append(k, v));
+        return [form];
+      }
+      return [param(data), "application/x-www-form-urlencoded; charset=UTF-8"];
+    };
+    sameOrigin = (url) => {
+      if (typeof location === "undefined") {
+        return true;
+      }
+      try {
+        return new URL(url, location.href).origin === location.origin;
+      } catch {
+        return false;
+      }
+    };
+    parseHeaders = (raw) => {
+      const headers = new Headers();
+      for (const line of (raw || "").trim().split(/[\r\n]+/)) {
+        const i = line.indexOf(":");
+        if (i > 0) {
+          headers.append(line.slice(0, i).trim(), line.slice(i + 1).trim());
+        }
+      }
+      return headers;
+    };
+    progress = (fn) => (e) => fn({
+      loaded: e.loaded,
+      total: e.lengthComputable ? e.total : 0,
+      percent: e.lengthComputable && e.total ? Math.round(e.loaded / e.total * 100) : null
+    });
+    send = (o) => {
+      const xhr = new XMLHttpRequest();
+      const promise = new Promise((resolve2) => {
+        const method = (o.method || "GET").toUpperCase();
+        const bodyless = method === "GET" || method === "HEAD";
+        let url = o.url;
+        let body = null;
+        let type;
+        if (bodyless) {
+          const qs = o.data == null ? "" : queryString(o.data);
+          if (qs) {
+            url += (url.includes("?") ? "&" : "?") + qs;
+          }
+        } else {
+          [body, type] = encodeBody(o.data, o.json);
+        }
+        xhr.open(method, url, true);
+        const headers = sameOrigin(url) ? { "x-requested-with": "XMLHttpRequest", ...request.headers } : {};
+        if (type) {
+          headers["content-type"] = type;
+        }
+        Object.assign(headers, o.headers);
+        for (const k in headers) {
+          if (headers[k] != null) {
+            xhr.setRequestHeader(k, headers[k]);
+          }
+        }
+        if (o.timeout) {
+          xhr.timeout = o.timeout;
+        }
+        if (o.responseType) {
+          xhr.responseType = o.responseType;
+        }
+        if (o.credentials) {
+          xhr.withCredentials = true;
+        }
+        if (o.onUpload) {
+          xhr.upload.onprogress = progress(o.onUpload);
+        }
+        if (o.onProgress) {
+          xhr.onprogress = progress(o.onProgress);
+        }
+        let done = false;
+        const finish = (error) => {
+          if (done) {
+            return;
+          }
+          done = true;
+          o.signal?.removeEventListener("abort", onSignal);
+          const status = error ? 0 : xhr.status;
+          const textual = !xhr.responseType || xhr.responseType === "text";
+          const text = textual ? xhr.responseText || "" : "";
+          const res = {
+            ok: !error && status >= 200 && status < 300,
+            status,
+            statusText: error ? "" : xhr.statusText || "",
+            url: xhr.responseURL || "",
+            headers: parseHeaders(error ? "" : xhr.getAllResponseHeaders()),
+            text,
+            data: textual ? text : xhr.response,
+            xhr
+          };
+          if (error) {
+            res.error = error;
+          } else if (textual && text && (res.headers.get("content-type") || "").includes("json")) {
+            try {
+              res.data = JSON.parse(text);
+            } catch {
+            }
+          }
+          resolve2(res);
+        };
+        const onSignal = () => xhr.abort();
+        xhr.onload = () => finish();
+        xhr.onerror = () => finish("network");
+        xhr.ontimeout = () => finish("timeout");
+        xhr.onabort = () => finish("abort");
+        if (o.signal?.aborted) {
+          return finish("abort");
+        }
+        o.signal?.addEventListener("abort", onSignal);
+        xhr.send(body);
+      });
+      promise.abort = () => xhr.abort();
+      promise.xhr = xhr;
+      return promise;
+    };
+    request.headers = {};
+    request.clearCache = () => {
+      cache2.clear();
+      inflight.clear();
+    };
+    request.param = param;
+    loadText = (url) => request(url, { cache: 300 }).then((res) => {
+      if (!res.ok) {
+        const why = res.error || `${res.status} ${res.statusText}`.trim();
+        throw new Error(`${why} for GET ${url}`);
+      }
+      return res.data;
+    });
+  }
+});
+
 // src/fez/defaults.js
 var defaults_exports = {};
 __export(defaults_exports, {
@@ -495,6 +718,7 @@ var init_defaults = __esm({
   "src/fez/defaults.js"() {
     init_template_compiler_lib();
     init_evaluate();
+    init_request();
     loadDefaults = () => {
       Fez(
         "fez-component",
@@ -538,14 +762,14 @@ var init_defaults = __esm({
         "fez-include",
         class {
           init(props) {
-            Fez.fetch(props.src, (data) => {
+            loadText(props.src).then((data) => {
               if (!this.root) {
                 return;
               }
-              const dom = Fez.domRoot(data);
+              const dom = Fez._.domRoot(data);
               Fez.head(dom);
               this.root.innerHTML = dom.innerHTML;
-            });
+            }).catch((error) => Fez.onError("fetch", error));
           }
         }
       );
@@ -574,7 +798,7 @@ var init_defaults = __esm({
             this.root.innerHTML = "";
             this._fezSlotNodes = this._fezChildNodes = void 0;
             if (template) {
-              this.fezHtmlFunc = Fez.createTemplate(template, {
+              this.fezHtmlFunc = Fez._.createTemplate(template, {
                 name: "fez-inline"
               });
             }
@@ -1145,10 +1369,10 @@ var init_defaults = __esm({
           }
           showHtml(name) {
             const html = Fez.index[name]?.demo || "No demo HTML";
-            Fez.dump("Demo HTML: " + name + "\n\n" + html);
+            Fez.dev.dump("Demo HTML: " + name + "\n\n" + html);
           }
           showFez(name) {
-            Fez.dump(
+            Fez.dev.dump(
               "Fez source: " + name + "\n\n" + (Fez.index[name]?.source || "Made via raw Fez API, source not available")
             );
           }
@@ -1561,13 +1785,11 @@ init_evaluate();
 function createTemplateCompiler(text, opts = {}) {
   try {
     const source = compileTemplateLiteral(text, opts);
-    const tplFunc = evaluate(
-      "a template",
-      `const fez = this;
+    const body = `const fez = this;
 with (this) {
 return \`${source}\`
-}`
-    );
+}`;
+    const tplFunc = opts.scope ? opts.scope(body) : evaluate("a template", body);
     return wrapRender((ctx) => tplFunc.call(ctx), opts, source);
   } catch (e) {
     if (opts.strict) {
@@ -1771,12 +1993,12 @@ function compileTemplateLiteral(text, opts = {}) {
       const elseIf = expr.match(ELSE_IF_RE);
       if (expr.startsWith("#if ")) {
         const cond = expr.slice(4);
-        result += "${Fez.isTruthy(" + cond + ") ? `";
+        result += "${Fez.util.isTruthy(" + cond + ") ? `";
         ifStack.push(false);
         openBlock("if", "#if");
       } else if (expr.startsWith("#unless ")) {
         const cond = expr.slice(8);
-        result += "${!Fez.isTruthy(" + cond + ") ? `";
+        result += "${!Fez.util.isTruthy(" + cond + ") ? `";
         ifStack.push(false);
         openBlock("if", "#unless");
       } else if (expr === ":else" || expr === "else") {
@@ -1795,7 +2017,7 @@ function compileTemplateLiteral(text, opts = {}) {
           throw new Error(`{${expr}} without matching {#if}`);
         }
         closeBranch();
-        result += "` : Fez.isTruthy(" + expr.slice(elseIf[0].length) + ") ? `";
+        result += "` : Fez.util.isTruthy(" + expr.slice(elseIf[0].length) + ") ? `";
       } else if (expr === "/if" || expr === "/unless") {
         closeBlock("if", expr);
         const hasElse = ifStack.pop();
@@ -1887,13 +2109,13 @@ function compileTemplateLiteral(text, opts = {}) {
         closeBlock("await", expr);
         const awaitInfo = awaitStack.pop();
         const tail = awaitInfo.hasCatch ? "`)(_aw.error)" : awaitInfo.hasThen ? "`)(_aw.value)" : "`";
-        result += tail + " : ``)(Fez.fezAwait(fez, " + awaitInfo.awaitKey + ", " + awaitInfo.promiseExpr + (awaitInfo.hasCatch ? ", true" : "") + "))}";
+        result += tail + " : ``)(Fez._.fezAwait(fez, " + awaitInfo.awaitKey + ", " + awaitInfo.promiseExpr + (awaitInfo.hasCatch ? ", true" : "") + "))}";
       } else if (expr.startsWith("@html ")) {
         const content = expr.slice(6);
         result += "${" + content + "}";
       } else if (expr.startsWith("@json ")) {
         const content = expr.slice(6);
-        result += '${`<pre class="json">${Fez.htmlEscape(JSON.stringify(' + content + ", null, 2))}</pre>`}";
+        result += '${`<pre class="json">${Fez.util.htmlEscape(JSON.stringify(' + content + ", null, 2))}</pre>`}";
       } else if (/^[#@/]/.test(expr) || /^:[a-z]/.test(expr)) {
         throw new Error(`Unknown template directive {${expr}}${directiveHint(expr)}`);
       } else if (isArrowFunction(expr) && getAttributeContext(text, i) || /^[A-Za-z_$][\w$]*$/.test(expr) && getEventAttributeContext(text, i)) {
@@ -1918,13 +2140,13 @@ function compileTemplateLiteral(text, opts = {}) {
         const written = attrContext && result.match(/\s([^\s=]+)\s*=\s*$/);
         if (written?.[1].toLowerCase() === attrContext) {
           result = result.slice(0, written.index);
-          result += "${Fez.htmlAttr(" + JSON.stringify(written[1]) + ", " + expr + ")}";
+          result += "${Fez.util.htmlAttr(" + JSON.stringify(written[1]) + ", " + expr + ")}";
         } else if (attrContext) {
-          result += '"${Fez.htmlEscape(' + expr + ')}"';
+          result += '"${Fez.util.htmlEscape(' + expr + ')}"';
         } else if (/^on[a-z]+$/i.test(quotedAttrContext(text, i)?.name || "")) {
-          result += "${Fez.htmlEscape(Fez.jsEscape(" + expr + "))}";
+          result += "${Fez.util.htmlEscape(Fez.util.jsEscape(" + expr + "))}";
         } else {
-          result += "${Fez.htmlEscape(" + expr + ")}";
+          result += "${Fez.util.htmlEscape(" + expr + ")}";
         }
       }
       i = endIndex + 1;
@@ -2191,7 +2413,7 @@ function rewriteStyleDirectives(tag) {
   if (base && !base.endsWith(";")) {
     base += ";";
   }
-  const props = directives.map((d) => `{Fez.styleProp('${d.name.slice(6)}', (${d.value}))}`).join("");
+  const props = directives.map((d) => `{Fez.util.styleProp('${d.name.slice(6)}', (${d.value}))}`).join("");
   return out.replace(/\s*(\/?>)$/, ` style="${base}${props}"$1`);
 }
 function rewriteColonProps(tag) {
@@ -2247,7 +2469,7 @@ function autoInjectKeys(text) {
       if (s.type === "loop" && !s.inElse) {
         return `-{_fezI${s.depth}}`;
       }
-      return s.type === "key" ? `-k{Fez.fnv1(String(${s.expr}))}` : "";
+      return s.type === "key" ? `-k{Fez.util.fnv1(String(${s.expr}))}` : "";
     }).join("");
     if (!attrs.some((a) => a.name === "key")) {
       const name = scopeStack.some((s) => s.type === "key") ? "key" : "fez-key";
@@ -2308,6 +2530,9 @@ function autoInjectKeys(text) {
 // src/fez/lib/template.js
 var cache = /* @__PURE__ */ new Map();
 function createTemplate(text, opts = {}) {
+  if (opts.scope) {
+    return createTemplateCompiler(normalizeTemplateText(text, opts), opts);
+  }
   const cacheKey = `${opts.name || ""}\0${opts.strict ? 1 : 0}\0${text}`;
   if (cache.has(cacheKey)) {
     return cache.get(cacheKey);
@@ -2383,47 +2608,42 @@ function storeVersion(value) {
 }
 
 // src/fez/lib/render-slots.js
+var emptySlots = () => ({ values: [], versions: [], handlers: [] });
 var RenderSlots = class {
   constructor() {
-    this.values = /* @__PURE__ */ new Map();
-    this.handlers = /* @__PURE__ */ new Map();
-    this.renderValues = [];
-    this.renderVersions = [];
-    this.prevValues = [];
-    this.prevVersions = [];
-    this.handlerCount = 0;
-    this.liveHandlers = null;
+    this.clear();
   }
   beginRender() {
-    this.prevValues = this.renderValues;
-    this.prevVersions = this.renderVersions;
-    this.renderValues = [];
-    this.renderVersions = [];
-    this.values.clear();
-    this.handlerCount = 0;
-    this.liveHandlers = /* @__PURE__ */ new Set();
+    this.pending = emptySlots();
   }
   commitRender() {
-    if (!this.liveHandlers) {
-      return;
+    if (this.pending) {
+      this.committed = this.pending;
+      this.pending = null;
     }
-    for (const key of this.handlers.keys()) {
-      if (!this.liveHandlers.has(key)) {
-        this.handlers.delete(key);
-      }
-    }
-    this.liveHandlers = null;
   }
-  // True when any value slot holds a different reference, or a different
-  // store version, than it did in the previous render (or the count changed).
+  abortRender() {
+    this.pending = null;
+  }
+  // Slots keys resolve against: the render in flight (its morph mounts and
+  // refreshes children), else the committed one.
+  get current() {
+    return this.pending || this.committed;
+  }
+  // True when any value slot of the render in flight holds a different
+  // reference, or a different store version, than the committed render (or
+  // the count changed).
   get valuesChanged() {
-    const prev = this.prevValues;
-    const next = this.renderValues;
-    if (prev.length !== next.length) {
+    const next = this.pending;
+    const prev = this.committed;
+    if (!next) {
+      return false;
+    }
+    if (prev.values.length !== next.values.length) {
       return true;
     }
-    for (let i = 0; i < next.length; i++) {
-      if (prev[i] !== next[i] || this.prevVersions[i] !== this.renderVersions[i]) {
+    for (let i = 0; i < next.values.length; i++) {
+      if (prev.values[i] !== next.values[i] || prev.versions[i] !== next.versions[i]) {
         return true;
       }
     }
@@ -2431,34 +2651,24 @@ var RenderSlots = class {
   }
   // --- values ---------------------------------------------------------------
   set(value) {
-    const key = this.renderValues.length;
-    this.renderValues.push(value);
-    this.renderVersions.push(storeVersion(value));
-    this.values.set(key, value);
-    return key;
+    const slots = this.pending;
+    slots.versions.push(storeVersion(value));
+    return slots.values.push(value) - 1;
   }
   value(key) {
-    return this.values.get(key);
+    return this.current.values[key];
   }
   // --- handlers -------------------------------------------------------------
   setHandler(fn) {
-    const key = this.handlerCount++;
-    this.handlers.set(key, fn);
-    this.liveHandlers?.add(key);
-    return key;
+    return this.pending.handlers.push(fn) - 1;
   }
   handler(key) {
-    return this.handlers.get(key);
+    return this.current.handlers[key];
   }
   // --- lifecycle ------------------------------------------------------------
   clear() {
-    this.values.clear();
-    this.handlers.clear();
-    this.renderValues = [];
-    this.renderVersions = [];
-    this.prevValues = [];
-    this.prevVersions = [];
-    this.liveHandlers = null;
+    this.pending = null;
+    this.committed = emptySlots();
   }
 };
 
@@ -2874,9 +3084,9 @@ function runTransition(node, spec, direction = "in") {
     node.style.animation = `${name} ${duration}ms ${easing} ${delay}ms ${fill}`;
   });
 }
-function measureFlip(nodes) {
+function measureFlip(nodes2) {
   const entries = [];
-  for (const node of nodes || []) {
+  for (const node of nodes2 || []) {
     if (!node?.isConnected || node._fezLeaving || !node._fezAnimate) {
       continue;
     }
@@ -3000,7 +3210,7 @@ function playSize(node, prev, next, observer2) {
 // src/fez/instance.js
 var BOOLEAN_ATTR_SELECTOR = [...BOOLEAN_ATTRS].map((name) => `[${name}]`).join(",");
 var SLOT_VALUE_RE = /^\s*Fez\((\d+)\)\.fezGlobals\.value\((\d+)\)\s*$/;
-var POINTER_RE = /^\s*Fez\.POINTER\[(\d+)\]\s*$/;
+var POINTER_RE = /^\s*Fez\._\.POINTER\[(\d+)\]\s*$/;
 var pathKeys = (path) => path.match(/[^.[\]'"\s]+/g) || [];
 function getPath(obj, path) {
   for (const key of pathKeys(path)) {
@@ -3016,6 +3226,17 @@ function setPath(obj, path, value) {
   }
   obj[last] = value;
 }
+function setNodeValue(node, data) {
+  if (!["INPUT", "TEXTAREA", "SELECT"].includes(node.nodeName)) {
+    node.innerHTML = data;
+  } else if (node.type === "checkbox") {
+    node.checked = !!data;
+  } else if (node.type === "radio") {
+    node.checked = node.value === String(data);
+  } else {
+    node.value = data;
+  }
+}
 function bindFezOn(node) {
   node._fezOn ||= /* @__PURE__ */ new Set();
   for (const entry of node.getAttribute("fez-on").split(" ").slice(1)) {
@@ -3030,7 +3251,7 @@ function dispatchFezOn(event) {
   const [uid, ...entries] = (this.getAttribute("fez-on") || "").split(" ");
   const prefix = `${event.type}:`;
   const entry = entries.find((e) => e.startsWith(prefix));
-  const handler = entry && Fez.instances.get(Number(uid))?.fezGlobals.handler(Number(entry.slice(prefix.length)));
+  const handler = entry && Fez._.instances.get(Number(uid))?.fezGlobals.handler(Number(entry.slice(prefix.length)));
   if (handler && handler.call(this, event) === false) {
     event.preventDefault();
   }
@@ -3115,7 +3336,9 @@ var FezBase = class _FezBase {
     }
     let attrs = {};
     for (const attr of node.attributes) {
-      attrs[attr.name] = attr.value;
+      if (attr.name !== "fez-slot") {
+        attrs[attr.name] = attr.value;
+      }
     }
     for (const [key, val] of Object.entries(attrs)) {
       if ([":"].includes(key[0])) {
@@ -3123,7 +3346,7 @@ var FezBase = class _FezBase {
         const slot = val.match(SLOT_VALUE_RE);
         const pointer = val.match(POINTER_RE);
         try {
-          const newVal = slot ? Fez.instances.get(Number(slot[1]))?.fezGlobals.value(Number(slot[2])) : pointer ? Fez.POINTER[pointer[1]] : evaluate(`${key}="${val}"`, `return (${val})`).bind(newNode)();
+          const newVal = slot ? Fez._.instances.get(Number(slot[1]))?.fezGlobals.value(Number(slot[2])) : pointer ? Fez._.POINTER[pointer[1]] : evaluate(`${key}="${val}"`, `return (${val})`).bind(newNode)();
           attrs[key.replace(/^:/, "")] = newVal;
         } catch (e) {
           Fez.onError("attr", `<${tagName}> Error evaluating ${key}="${val}": ${e.message}`);
@@ -3355,7 +3578,7 @@ var FezBase = class _FezBase {
   /**
    * HTML-ish boolean parsing for attribute values. Presence ("") and the
    * attribute's own name (`disabled="disabled"`) are true; the usual
-   * negative words are false; anything else falls back to Fez.isTrue.
+   * negative words are false; anything else falls back to Fez.util.isTrue.
    */
   static toBoolean(value, name) {
     if (typeof value === "boolean") {
@@ -3371,7 +3594,7 @@ var FezBase = class _FezBase {
     if (["false", "0", "off", "no", "null", "undefined"].includes(s)) {
       return false;
     }
-    return Fez.isTrue ? Fez.isTrue(s) : ["1", "true", "on"].includes(s);
+    return Fez.util.isTrue(s);
   }
   /**
    * Get form data from closest/child form
@@ -3379,7 +3602,7 @@ var FezBase = class _FezBase {
   static formData(node) {
     const formNode = node.closest("form") || node.querySelector("form");
     if (!formNode) {
-      Fez.consoleLog("No form found for formData()");
+      Fez._.consoleLog("No form found for formData()");
       return {};
     }
     const formData = new FormData(formNode);
@@ -3452,7 +3675,7 @@ var FezBase = class _FezBase {
         if (this._fezSilent) {
           return;
         }
-        this.fezNextTick(this.fezRender, "fezRender");
+        this.fezScheduleRender();
       },
       { shallow: true }
     );
@@ -3546,7 +3769,7 @@ var FezBase = class _FezBase {
     }
     this.props = nextProps;
     if (Object.keys(changed).length) {
-      this.refresh();
+      this.fezScheduleRender();
     }
     this.onRefresh(this.props, changed);
   }
@@ -3587,7 +3810,7 @@ var FezBase = class _FezBase {
     if (handle && window[handle] === this) {
       delete window[handle];
     }
-    Fez.instances?.delete(this.UID);
+    Fez._.instances?.delete(this.UID);
     if (this.root) {
       this.root.fez = void 0;
     }
@@ -3692,6 +3915,11 @@ var FezBase = class _FezBase {
    * write in one frame still produce a single render.
    */
   refresh() {
+    this.fezScheduleRender();
+  }
+  // What Fez itself calls to re-render: a component may define its own
+  // refresh() (a data reload), which must not replace the render.
+  fezScheduleRender() {
     this.fezNextTick(this.fezRender, "fezRender");
   }
   /**
@@ -3716,6 +3944,7 @@ var FezBase = class _FezBase {
       }
     } finally {
       this._isRendering = false;
+      this.fezGlobals.abortRender();
     }
   }
   fezRenderPass(template) {
@@ -3745,22 +3974,23 @@ var FezBase = class _FezBase {
       this.fezBubbleError(error);
       return;
     }
+    let newHash = null;
     if (renderedTpl) {
       if (renderedTpl instanceof DocumentFragment || renderedTpl instanceof Node) {
         newNode.appendChild(renderedTpl);
       } else {
         const parsedHtml = this.fezParseHtml(renderedTpl);
-        const newHash = Fez.fnv1(parsedHtml);
+        newHash = Fez.util.fnv1(parsedHtml);
         if (newHash === this._fezHash && !this.fezGlobals.valuesChanged) {
           this.fezGlobals.commitRender();
           this.afterRender();
           return;
         }
-        this._fezHash = newHash;
         newNode.innerHTML = parsedHtml;
         this.fezPromoteInternalKeys(newNode);
       }
     }
+    this._fezHash = newHash;
     this.fezKeepNode(newNode);
     const inputValues = this.fezSaveInputValues();
     const flip = measureFlip(this._fezFlipNodes);
@@ -3843,7 +4073,7 @@ var FezBase = class _FezBase {
   fezRunAction(value, n2) {
     const slot = value.match(/^@(\d+):(\d+)$/);
     if (slot) {
-      return Fez.instances.get(Number(slot[1]))?.fezGlobals.handler(Number(slot[2]))?.(n2);
+      return Fez._.instances.get(Number(slot[1]))?.fezGlobals.handler(Number(slot[2]))?.(n2);
     }
     if (value.includes("=>")) {
       return Fez.getFunction(value)(n2);
@@ -3953,7 +4183,7 @@ var FezBase = class _FezBase {
           );
         }
         n2._fezBind = text;
-        this.val(n2, value);
+        setNodeValue(n2, value);
         n2._fezThisName = isRadio ? `${text}=${n2.value}` : text;
       } else {
         this.fezError(
@@ -4108,7 +4338,7 @@ var FezBase = class _FezBase {
         );
         return;
       }
-      this.fezNextTick(this.fezRender, "fezRender");
+      this.fezScheduleRender();
     };
     const fez = this;
     function shouldProxy(obj2) {
@@ -4212,27 +4442,14 @@ var FezBase = class _FezBase {
    */
   val(selector, data) {
     const node = this.find(selector);
-    if (node) {
-      if (["INPUT", "TEXTAREA", "SELECT"].includes(node.nodeName)) {
-        if (typeof data !== "undefined") {
-          if (node.type === "checkbox") {
-            node.checked = !!data;
-          } else if (node.type === "radio") {
-            node.checked = node.value === String(data);
-          } else {
-            node.value = data;
-          }
-        } else {
-          return node.value;
-        }
-      } else {
-        if (typeof data !== "undefined") {
-          node.innerHTML = data;
-        } else {
-          return node.innerHTML;
-        }
-      }
+    if (!node) {
+      return void 0;
     }
+    if (typeof data !== "undefined") {
+      setNodeValue(node, data);
+      return void 0;
+    }
+    return ["INPUT", "TEXTAREA", "SELECT"].includes(node.nodeName) ? node.value : node.innerHTML;
   }
   /**
    * Instance form data helper
@@ -4343,13 +4560,13 @@ var FezBase = class _FezBase {
     }
     const node = this.root;
     const parent = node.parentNode;
-    const nodes = inNode ? [inNode] : this.childNodes();
+    const nodes2 = inNode ? [inNode] : this.childNodes();
     if (parent) {
-      nodes.slice().reverse().forEach((el) => parent.insertBefore(el, node.nextSibling));
+      nodes2.slice().reverse().forEach((el) => parent.insertBefore(el, node.nextSibling));
     }
     node.remove();
     this.root = inNode || void 0;
-    return nodes;
+    return nodes2;
   }
   // ===========================================================================
   // EVENTS
@@ -4394,7 +4611,7 @@ var FezBase = class _FezBase {
         call(e);
       }
     };
-    const fn = opts?.throttle ? Fez.throttle(guarded, opts.throttle) : guarded;
+    const fn = opts?.throttle ? Fez.util.throttle(guarded, opts.throttle) : guarded;
     target.addEventListener(eventName, fn, opts);
     const dispose = () => {
       target.removeEventListener(eventName, fn, opts);
@@ -4408,7 +4625,7 @@ var FezBase = class _FezBase {
    * Window resize and scroll go through this.on('resize' | 'scroll', fn, { throttle }).
    */
   observeResize(el, func, delay = 200) {
-    const throttledFunc = Fez.throttle(() => {
+    const throttledFunc = Fez.util.throttle(() => {
       if (this.isConnected) {
         func.call(this, el.getBoundingClientRect(), el);
       }
@@ -4509,11 +4726,11 @@ var STATEMENT_LINE = /^@(import|layer)\b[^{]*;$/;
 var sheet = null;
 var headSheet = null;
 var cssHash = (text) => {
-  let hash = 11;
+  let hash2 = 11;
   for (let i = 0; i < text.length; i++) {
-    hash = 101 * hash + text.charCodeAt(i) >>> 0;
+    hash2 = 101 * hash2 + text.charCodeAt(i) >>> 0;
   }
-  return "fez-" + hash.toString(36);
+  return "fez-" + hash2.toString(36);
 };
 var ensureStyleNode = () => {
   if (sheet && sheet.isConnected) {
@@ -4752,6 +4969,45 @@ function resolve(parents, selector) {
   }
   return out;
 }
+var scopePrelude = (name) => `@scope (.fez.${name}-fez, [fez-slot="${name}"]) to (:scope .fez > *, :scope[fez-slot="${name}"]:not(.${name}-fez).fez > *, :scope [fez-slot]:not([fez-slot="${name}"]))`;
+var SUBJECT_IN_SCOPE = ":where(:scope, :scope *)";
+var PSEUDO_ELEMENT = /^(::|:(before|after|first-line|first-letter)\b)/i;
+function inScope(selector) {
+  let depth = 0;
+  let quote = null;
+  let pseudo = -1;
+  for (let i = 0; i < selector.length; i++) {
+    const ch = selector[i];
+    if (quote) {
+      if (ch === quote) {
+        quote = null;
+      }
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === "(" || ch === "[") {
+      depth++;
+    } else if (ch === ")" || ch === "]") {
+      depth--;
+    } else if (!depth && /[\s>+~]/.test(ch)) {
+      pseudo = -1;
+    } else if (!depth && ch === ":" && pseudo < 0 && PSEUDO_ELEMENT.test(selector.slice(i))) {
+      pseudo = i;
+    }
+  }
+  const at = pseudo < 0 ? selector.length : pseudo;
+  return selector.slice(0, at) + SUBJECT_IN_SCOPE + selector.slice(at);
+}
+function emitRule(sink, conditions, selectors, declarations) {
+  const body = `{${declarations.join(";")};}`;
+  const scoped = sink.scope ? selectors.filter((s) => sink.scope.test(s)) : [];
+  const plain = scoped.length ? selectors.filter((s) => !scoped.includes(s)) : selectors;
+  if (plain.length) {
+    sink.rules.push(wrap(conditions, plain.join(",") + body));
+  }
+  if (scoped.length) {
+    sink.scoped.push(wrap(conditions, scoped.map(inScope).join(",") + body));
+  }
+}
 function serialize(node, parents, conditions, sink) {
   for (const child of node.children) {
     const prelude = child.prelude;
@@ -4763,7 +5019,7 @@ function serialize(node, parents, conditions, sink) {
       const inner = [...conditions, prelude];
       const declarations2 = takeStatements(child, sink);
       if (declarations2.length && parents.length) {
-        sink.rules.push(wrap(inner, `${parents.join(",")}{${declarations2.join(";")};}`));
+        emitRule(sink, inner, parents, declarations2);
       }
       serialize(child, parents, inner, sink);
       continue;
@@ -4774,7 +5030,7 @@ function serialize(node, parents, conditions, sink) {
     const resolved = resolve(parents, prelude);
     const declarations = takeStatements(child, sink);
     if (declarations.length) {
-      sink.rules.push(wrap(conditions, `${resolved.join(",")}{${declarations.join(";")};}`));
+      emitRule(sink, conditions, resolved, declarations);
     }
     serialize(child, resolved, conditions, sink);
   }
@@ -4796,15 +5052,24 @@ function stringifyRaw(node) {
   return out;
 }
 var wrap = (conditions, inner) => conditions.reduceRight((acc, cond) => `${cond}{${acc}}`, inner);
-function flattenCss(css) {
+function flattenCss(css, { scope } = {}) {
   if (!css || !css.trim()) {
     return "";
   }
   const root = parse(css);
-  const sink = { rules: [], verbatim: [], statements: [] };
+  const sink = {
+    rules: [],
+    scoped: [],
+    verbatim: [],
+    statements: [],
+    scope: scope ? new RegExp(`\\.fez\\.${scope}-fez(?![\\w-])`) : null
+  };
   takeStatements(root, sink);
   serialize(root, [], [], sink);
-  return [...sink.statements.map((s) => s + ";"), ...sink.verbatim, ...sink.rules].join("\n");
+  const scoped = sink.scoped.length ? [`${scopePrelude(scope)}{${sink.scoped.join("\n")}}`] : [];
+  return [...sink.statements.map((s) => s + ";"), ...sink.verbatim, ...sink.rules, ...scoped].join(
+    "\n"
+  );
 }
 
 // src/fez/lib/morph.js
@@ -5229,15 +5494,35 @@ function nextLive(node) {
   return node;
 }
 
+// src/fez/lib/slot-owner.js
+function slotOwner(node) {
+  if (node.hasAttribute?.("fez-slot")) {
+    return node.getAttribute("fez-slot");
+  }
+  const host = node.parentElement?.closest(".fez, [fez-slot]");
+  if (!host) {
+    return null;
+  }
+  return host.classList.contains("fez") ? host.fez?.fezName || null : host.getAttribute("fez-slot");
+}
+function markSlotContent(parent, owner) {
+  if (!owner) {
+    return;
+  }
+  for (const child of parent.children) {
+    child.setAttribute("fez-slot", owner);
+  }
+}
+
 // src/fez/lib/fez-morph.js
 function hashText(text) {
   text = String(text || "").trim();
-  let hash = 2166136261;
+  let hash2 = 2166136261;
   for (let i = 0; i < text.length; i++) {
-    hash ^= text.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
+    hash2 ^= text.charCodeAt(i);
+    hash2 = Math.imul(hash2, 16777619);
   }
-  return (hash >>> 0).toString(36);
+  return (hash2 >>> 0).toString(36);
 }
 function signatureHash(node, live = false) {
   if (node._fezSigHash) {
@@ -5387,6 +5672,7 @@ function attachMorph(Fez3) {
     while (newNode.firstChild) {
       children.appendChild(newNode.firstChild);
     }
+    markSlotContent(children, slotOwner(oldNode));
     nodeMorph(slot, children, fezMorphOpts);
   }
   const fezMorphOpts = {
@@ -5498,13 +5784,14 @@ var LOG = (() => {
   let renderContent = null;
   const onKeydown = (e) => {
     if (e.key === "Escape") {
-      e.preventDefault();
       const dialog = document.getElementById("dump-dialog");
       const button = document.getElementById("log-reopen-button");
       if (dialog) {
+        e.preventDefault();
         dialog.remove();
         createLogButton();
       } else if (button) {
+        e.preventDefault();
         button.remove();
         showLogDialog();
       }
@@ -5712,7 +5999,7 @@ var highlightAll = () => {
       `;
       label.addEventListener("click", (e) => {
         e.stopPropagation();
-        Fez.dump(el);
+        Fez.dev.dump(el);
       });
       overlay.appendChild(label);
       document.body.appendChild(overlay);
@@ -5730,6 +6017,423 @@ if (typeof document !== "undefined") {
   });
 }
 var highlight_all_default = highlightAll;
+
+// src/fez/lib/dollar.js
+var HTML = /^\s*</;
+var isStr = (v) => typeof v === "string";
+var isFn = (v) => typeof v === "function";
+var arr = (v) => Array.prototype.slice.call(v);
+var uniq = (a) => [...new Set(a)];
+var hash = (str) => {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = h + ((h << 1) + (h << 4) + (h << 7) + (h << 8) + (h << 24)) >>> 0;
+  }
+  return h.toString(36);
+};
+var onReady = (fn) => document.readyState !== "loading" ? fn() : document.addEventListener("DOMContentLoaded", fn);
+var DISPLAY = {};
+var reveal = (el) => {
+  el.style.display = "";
+  if (getComputedStyle(el).display === "none") {
+    const tag = el.tagName.toLowerCase();
+    if (!DISPLAY[tag]) {
+      const probe = document.createElement(tag);
+      document.body.appendChild(probe);
+      const d = getComputedStyle(probe).display;
+      probe.remove();
+      DISPLAY[tag] = d === "none" ? "block" : d;
+    }
+    el.style.display = DISPLAY[tag];
+  }
+};
+var ONS = Symbol("fez.$.on");
+var evkey = (tok) => {
+  const i = tok.indexOf(".");
+  return i < 0 ? [tok, ""] : [tok.slice(0, i), tok.slice(i + 1)];
+};
+var Dollar = class extends Array {
+};
+var frag = (c) => {
+  if (c instanceof Dollar) {
+    return [...c];
+  }
+  if (c.nodeType) {
+    return [c];
+  }
+  if (isStr(c)) {
+    if (!HTML.test(c)) {
+      return [document.createTextNode(c)];
+    }
+    const t = document.createElement("template");
+    t.innerHTML = c.trim();
+    return arr(t.content.childNodes);
+  }
+  return arr(c);
+};
+var nodes = (sel, ctx) => {
+  if (!sel) {
+    return [];
+  }
+  if (sel instanceof Dollar) {
+    return [...sel];
+  }
+  if (isFn(sel)) {
+    onReady(sel);
+    return [];
+  }
+  if (sel.nodeType || sel === window) {
+    return [sel];
+  }
+  if (isStr(sel)) {
+    return HTML.test(sel) ? frag(sel) : arr((ctx ? $(ctx)[0] : document).querySelectorAll(sel));
+  }
+  return typeof sel.length === "number" ? arr(sel) : [sel];
+};
+var $ = (sel, ctx) => Dollar.from(nodes(sel, ctx));
+var collect = (set2, fn) => $(uniq([].concat(...[...set2].map(fn)).filter(Boolean)));
+var narrow = (set2, sel) => sel ? set2.filter(sel) : set2;
+var insert = (place) => function(c) {
+  return this.each(function(i) {
+    const list = frag(c).map((n2) => i ? n2.cloneNode(true) : n2);
+    this[place](...list);
+  });
+};
+Object.assign(Dollar.prototype, {
+  each(fn) {
+    [...this].forEach((e, i) => fn.call(e, i, e));
+    return this;
+  },
+  map(fn) {
+    return $([...this].map((e, i) => fn.call(e, i, e)));
+  },
+  filter(f) {
+    return $([...this].filter((e, i) => isStr(f) ? e.matches(f) : f.call(e, i, e)));
+  },
+  get(i) {
+    return i === void 0 ? [...this] : this[i < 0 ? this.length + i : i];
+  },
+  eq(i) {
+    return $(this.get(i));
+  },
+  first() {
+    return this.eq(0);
+  },
+  last() {
+    return this.eq(-1);
+  },
+  add(sel) {
+    return $(uniq([...this, ...nodes(sel)]));
+  },
+  not(sel) {
+    return $([...this].filter((e) => isFn(sel) ? !sel(e) : !e.matches(sel)));
+  },
+  is(sel) {
+    return [...this].some((e) => isFn(sel) ? sel(e) : e.matches(sel));
+  },
+  addClass(c) {
+    return this.each(function() {
+      this.classList.add(...c.split(/\s+/).filter(Boolean));
+    });
+  },
+  removeClass(c) {
+    return this.each(function() {
+      this.classList.remove(...c.split(/\s+/).filter(Boolean));
+    });
+  },
+  toggleClass(c, force) {
+    return this.each(function() {
+      c.split(/\s+/).filter(Boolean).forEach((n2) => this.classList.toggle(n2, force));
+    });
+  },
+  hasClass(c) {
+    return [...this].some((e) => e.classList.contains(c));
+  },
+  attr(n2, v) {
+    if (v === void 0 && isStr(n2)) {
+      return this[0]?.getAttribute(n2);
+    }
+    return this.each(function() {
+      if (typeof n2 === "object") {
+        Object.entries(n2).forEach(([k, x]) => this.setAttribute(k, x));
+      } else {
+        this.setAttribute(n2, v);
+      }
+    });
+  },
+  removeAttr(n2) {
+    return this.each(function() {
+      this.removeAttribute(n2);
+    });
+  },
+  prop(n2, v) {
+    return v === void 0 ? this[0]?.[n2] : this.each(function() {
+      this[n2] = v;
+    });
+  },
+  data(n2, v) {
+    return v === void 0 ? this[0]?.dataset[n2] : this.each(function() {
+      this.dataset[n2] = v;
+    });
+  },
+  css(n2, v) {
+    if (typeof n2 === "object") {
+      return this.each(function() {
+        Object.assign(this.style, n2);
+      });
+    }
+    if (v === void 0) {
+      return this[0] && getComputedStyle(this[0])[n2];
+    }
+    return this.each(function() {
+      this.style[n2] = v;
+    });
+  },
+  val(v) {
+    return v === void 0 ? this[0]?.value : this.each(function() {
+      this.value = v;
+    });
+  },
+  html(v) {
+    return v === void 0 ? this[0]?.innerHTML : this.each(function() {
+      this.innerHTML = v;
+    });
+  },
+  text(v) {
+    return v === void 0 ? this[0]?.textContent : this.each(function() {
+      this.textContent = v;
+    });
+  },
+  serialize() {
+    return new URLSearchParams(new FormData(this[0])).toString();
+  },
+  width() {
+    return this[0] ? this[0].getBoundingClientRect().width : 0;
+  },
+  height() {
+    return this[0] ? this[0].getBoundingClientRect().height : 0;
+  },
+  offset() {
+    const r = this[0].getBoundingClientRect();
+    return { top: r.top + window.scrollY, left: r.left + window.scrollX };
+  },
+  scrollTop(v) {
+    return v === void 0 ? this[0]?.scrollTop : this.each(function() {
+      this.scrollTop = v;
+    });
+  },
+  show() {
+    return this.each(function() {
+      reveal(this);
+    });
+  },
+  hide() {
+    return this.each(function() {
+      this.style.display = "none";
+    });
+  },
+  toggle(force) {
+    return this.each(function() {
+      const show = force === void 0 ? getComputedStyle(this).display === "none" : force;
+      if (show) {
+        reveal(this);
+      } else {
+        this.style.display = "none";
+      }
+    });
+  },
+  append: insert("append"),
+  prepend: insert("prepend"),
+  before: insert("before"),
+  after: insert("after"),
+  replaceWith: insert("replaceWith"),
+  appendTo(t) {
+    $(t).append(this);
+    return this;
+  },
+  prependTo(t) {
+    $(t).prepend(this);
+    return this;
+  },
+  clone() {
+    return $([...this].map((e) => e.cloneNode(true)));
+  },
+  empty() {
+    return this.each(function() {
+      this.replaceChildren();
+    });
+  },
+  remove() {
+    return this.each(function() {
+      this.remove();
+    });
+  },
+  find(sel) {
+    return collect(this, (e) => arr(e.querySelectorAll(sel)));
+  },
+  children(sel) {
+    return narrow(
+      collect(this, (e) => arr(e.children)),
+      sel
+    );
+  },
+  closest(sel) {
+    return collect(this, (e) => e.closest(sel));
+  },
+  parent(sel) {
+    return narrow(
+      collect(this, (e) => e.parentElement),
+      sel
+    );
+  },
+  parents(sel) {
+    const ups = (e) => {
+      const out = [];
+      for (let p = e.parentElement; p; p = p.parentElement) {
+        out.push(p);
+      }
+      return out;
+    };
+    return narrow(collect(this, ups), sel);
+  },
+  next(sel) {
+    return narrow(
+      collect(this, (e) => e.nextElementSibling),
+      sel
+    );
+  },
+  prev(sel) {
+    return narrow(
+      collect(this, (e) => e.previousElementSibling),
+      sel
+    );
+  },
+  siblings(sel) {
+    return narrow(
+      collect(this, (e) => arr(e.parentNode.children).filter((c) => c !== e)),
+      sel
+    );
+  },
+  on(type, sel, fn) {
+    const dele = isStr(sel);
+    const cb = dele ? fn : sel;
+    const h = dele ? function(ev) {
+      const t = ev.target.closest?.(sel);
+      if (t && this.contains(t)) {
+        cb.call(t, ev);
+      }
+    } : cb;
+    if (dele) {
+      cb.__fezDelegate = h;
+    }
+    return this.each(function() {
+      const reg = this[ONS] ||= [];
+      type.split(/\s+/).forEach((tok) => {
+        const [ev, ns] = evkey(tok);
+        const key = ns || hash((dele ? sel + "\0" : "") + String(cb));
+        const i = reg.findIndex((e) => e.ev === ev && e.key === key);
+        if (i >= 0) {
+          this.removeEventListener(ev, reg[i].h);
+          reg.splice(i, 1);
+        }
+        reg.push({ ev, key, h });
+        this.addEventListener(ev, h);
+      });
+    });
+  },
+  off(type, fn) {
+    const target = fn && (fn.__fezDelegate || fn);
+    return this.each(function() {
+      const reg = this[ONS] || [];
+      type.split(/\s+/).forEach((tok) => {
+        const [ev, ns] = evkey(tok);
+        if (target && ev) {
+          this.removeEventListener(ev, target);
+        }
+        for (let i = reg.length - 1; i >= 0; i--) {
+          const e = reg[i];
+          if ((!ev || e.ev === ev) && (!ns || e.key === ns) && (!target || e.h === target)) {
+            this.removeEventListener(e.ev, e.h);
+            reg.splice(i, 1);
+          }
+        }
+      });
+    });
+  },
+  one(type, sel, fn) {
+    const dele = isStr(sel);
+    const cb = dele ? fn : sel;
+    return this.each(function() {
+      const node = this;
+      const h = function(ev) {
+        const t = dele ? ev.target.closest?.(sel) : node;
+        if (dele && !(t && node.contains(t))) {
+          return;
+        }
+        type.split(/\s+/).forEach((tok) => node.removeEventListener(evkey(tok)[0], h));
+        cb.call(t, ev);
+      };
+      type.split(/\s+/).forEach((tok) => node.addEventListener(evkey(tok)[0], h));
+    });
+  },
+  trigger(type, detail) {
+    return this.each(function() {
+      this.dispatchEvent(new CustomEvent(type, { bubbles: true, cancelable: true, detail }));
+    });
+  },
+  ready(fn) {
+    onReady(fn);
+    return this;
+  }
+});
+"click focus blur submit change input keydown keyup".split(" ").forEach((ev) => {
+  Dollar.prototype[ev] = function(fn) {
+    if (fn !== void 0) {
+      return this.on(ev, fn);
+    }
+    return this.each(function() {
+      if (isFn(this[ev])) {
+        this[ev]();
+      } else {
+        $(this).trigger(ev);
+      }
+    });
+  };
+});
+$.fn = Dollar.prototype;
+$.ready = onReady;
+function attachDollar(Fez3) {
+  const chain = (req, success) => {
+    req.done = (f) => (req.then((res) => res.ok && f(res.data, res)), req);
+    req.fail = (f) => (req.then((res) => !res.ok && f(res)), req);
+    req.always = (f) => (req.then(f), req);
+    return success ? req.done(success) : req;
+  };
+  $.ajax = (o) => {
+    const { type, success, error, complete, contentType, ...rest } = o;
+    const json = rest.json || contentType === "json" || contentType === "application/json";
+    const req = chain(Fez3.req({ ...rest, method: type || rest.method, json }), success);
+    if (error) {
+      req.fail(error);
+    }
+    if (complete) {
+      req.always(complete);
+    }
+    return req;
+  };
+  const shorthand = (method) => (url, data, success) => {
+    if (isFn(data)) {
+      success = data;
+      data = void 0;
+    }
+    return chain(Fez3.req({ method, url, data }), success);
+  };
+  $.get = shorthand("GET");
+  $.post = shorthand("POST");
+  $.param = Fez3.req.param;
+  Fez3.$ = $;
+}
 
 // src/fez/connect.js
 function connect(name, klass) {
@@ -5750,13 +6454,13 @@ function connect(name, klass) {
     klass.fezSlotLive = slot.slotLive;
     klass.html = slot.html;
     let render;
-    klass.fezHtmlFunc = (ctx) => (render ||= createTemplate(klass.html, { name }))(ctx);
+    klass.fezHtmlFunc = (ctx) => (render ||= createTemplate(klass.html, { name, scope: klass.FEZ_SCOPE }))(ctx);
   }
   if (klass.css) {
-    Fez3.globalCss(klass.css, { name });
+    Fez3.css.global(klass.css, { name });
   }
   if (klass.cssGlobal) {
-    Fez3.globalCss(klass.cssGlobal);
+    Fez3.css.global(klass.cssGlobal);
   }
   Fez3.index.ensure(name).class = klass;
   if (!customElements.get(name)) {
@@ -5765,7 +6469,9 @@ function connect(name, klass) {
       class extends HTMLElement {
         connectedCallback() {
           if (document.readyState === "loading") {
-            requestAnimationFrame(() => connectNode(name, this));
+            document.addEventListener("DOMContentLoaded", () => connectNode(name, this), {
+              once: true
+            });
           } else {
             connectNode(name, this);
           }
@@ -5819,14 +6525,19 @@ function ensureFezBase(Fez3, name, klass) {
       newKlass[to] = value;
     }
   }
-  if (instance.CSS) {
-    newKlass.css = typeof instance.CSS === "function" ? instance.CSS() : instance.CSS;
+  const css = instance.CSS || klass.CSS;
+  if (css) {
+    newKlass.css = typeof css === "function" ? css() : css;
   }
-  if (instance.CSS_GLOBAL) {
-    newKlass.cssGlobal = typeof instance.CSS_GLOBAL === "function" ? instance.CSS_GLOBAL() : instance.CSS_GLOBAL;
+  const cssGlobal = instance.CSS_GLOBAL || klass.CSS_GLOBAL;
+  if (cssGlobal) {
+    newKlass.cssGlobal = typeof cssGlobal === "function" ? cssGlobal() : cssGlobal;
   }
   if (klass.FEZ_TEMPLATE) {
     newKlass.FEZ_TEMPLATE = klass.FEZ_TEMPLATE;
+  }
+  if (klass.FEZ_SCOPE) {
+    newKlass.FEZ_SCOPE = klass.FEZ_SCOPE;
   }
   if (instance.HTML) {
     const html = typeof instance.HTML === "function" ? instance.HTML() : instance.HTML;
@@ -5847,13 +6558,13 @@ function ensureFezBase(Fez3, name, klass) {
     delete newKlass.GLOBAL;
   }
   if (newKlass.MOUNT) {
-    Fez3.onReady(() => {
+    Fez3.util.onReady(() => {
       if (!document.querySelector(`${name}, .${name}-fez`)) {
         document.body.appendChild(document.createElement(name));
       }
     });
   }
-  Fez3.consoleLog(`${name} compiled`);
+  Fez3._.consoleLog(`${name} compiled`);
   return newKlass;
 }
 function connectNode(name, node) {
@@ -5867,31 +6578,37 @@ function connectNode(name, node) {
     console.warn(`Fez: ${name} has no parent, skipping`);
     return;
   }
+  const host = node.parentElement.closest(".fez");
+  if (host?._fezPendingChildren) {
+    host._fezPendingChildren.push([name, node]);
+    return;
+  }
   const klass = Fez.index[name]?.class;
   const newNode = klass.createRootNode(node);
   newNode.classList.add("fez", `${name}-fez`);
+  const owner = slotOwner(node);
   node.parentNode.replaceChild(newNode, node);
   const fez = new klass();
-  fez.UID = ++Fez.instanceCount;
-  Fez.instances.set(fez.UID, fez);
+  fez.UID = ++Fez._.instanceCount;
+  Fez._.instances.set(fez.UID, fez);
   fez.oldRoot = node;
   fez.fezName = name;
   fez.root = newNode;
   fez.props = klass.getProps(node, newNode);
   fez.class = klass;
   newNode._fezSignature = node.outerHTML;
+  newNode._fezPendingChildren = [];
   fez.fezSlot(node, newNode);
+  markSlotContent(newNode, owner);
   newNode.fez = fez;
   if (klass.GLOBAL) {
     window[klass.GLOBAL] = fez;
   }
-  if (window.$) {
-    fez.$root = $(newNode);
-  }
+  fez.$root = $(newNode);
   if (fez.props.id) {
     newNode.setAttribute("id", fez.props.id);
   }
-  for (const attr of ["key", "fez-key", "fez-keep", "fez-on"]) {
+  for (const attr of ["key", "fez-key", "fez-keep", "fez-on", "fez-slot"]) {
     const value = node.getAttribute(attr);
     if (value) {
       newNode.setAttribute(attr, value);
@@ -5901,12 +6618,15 @@ function connectNode(name, node) {
     newNode._fezKey = node._fezKey;
   }
   fez.fezRegister();
-  if (fez.root.childNodes.length) {
-    fez._fezSlotNodes = Array.from(fez.root.childNodes);
-    fez._fezChildNodes = fez._fezSlotNodes.filter((n2) => n2.nodeType === 1);
-  }
   try {
     fez.fezInit();
+    const pending = newNode._fezPendingChildren;
+    delete newNode._fezPendingChildren;
+    pending.forEach(([childName, child]) => connectNode(childName, child));
+    if (fez.root.childNodes.length) {
+      fez._fezSlotNodes = Array.from(fez.root.childNodes);
+      fez._fezChildNodes = fez._fezSlotNodes.filter((n2) => n2.nodeType === 1);
+    }
     fez.fezRender();
     const cleanup = fez.onMount(fez.props);
     if (typeof cleanup === "function") {
@@ -5928,6 +6648,7 @@ function connectNode(name, node) {
     if (!fez.fezBubbleError(error)) {
       fez.fezError("mount", `failed to mount: ${error.message}`, error);
     }
+    delete newNode._fezPendingChildren;
     fez.fezOnDestroy();
     return;
   }
@@ -6041,10 +6762,10 @@ function buildTree(lines, error) {
   }
   return root;
 }
-function renderChildren(nodes, depth, out, error) {
+function renderChildren(nodes2, depth, out, error) {
   let prevText = false;
-  for (let i = 0; i < nodes.length; i++) {
-    const node = nodes[i];
+  for (let i = 0; i < nodes2.length; i++) {
+    const node = nodes2[i];
     const control = node.text[0] === "-" ? parseControl(node, error) : null;
     if (!control) {
       const start = out.length;
@@ -6072,8 +6793,8 @@ function renderChildren(nodes, depth, out, error) {
     renderChildren(node.children, depth + 1, out, error);
     const allowed2 = CONTINUATIONS[control.keyword];
     let closed = false;
-    while (i + 1 < nodes.length && nodes[i + 1].text[0] === "-" && !closed) {
-      const next = parseControl(nodes[i + 1], error);
+    while (i + 1 < nodes2.length && nodes2[i + 1].text[0] === "-" && !closed) {
+      const next = parseControl(nodes2[i + 1], error);
       if (!next || next.skip || !allowed2.includes(next.keyword)) {
         break;
       }
@@ -6082,8 +6803,8 @@ function renderChildren(nodes, depth, out, error) {
         closed = true;
       }
       const expr = next.expr ? ` ${next.expr}` : "";
-      out.push({ text: `{:${next.keyword}${expr}}`, line: nodes[i].line, depth });
-      renderChildren(nodes[i].children, depth + 1, out, error);
+      out.push({ text: `{:${next.keyword}${expr}}`, line: nodes2[i].line, depth });
+      renderChildren(nodes2[i].children, depth + 1, out, error);
     }
     out.push({ text: `{/${control.keyword}}`, line: node.line, depth, close: true });
   }
@@ -6798,7 +7519,7 @@ function skipRegex(script, i) {
   }
   return i;
 }
-function skipTemplateExpression(script, i) {
+function findClosingBrace(script, i) {
   let depth = 0;
   while (i < script.length) {
     const c = script[i];
@@ -6834,7 +7555,7 @@ function skipTemplate(script, i) {
     } else if (c === "`") {
       return i;
     } else if (c === "$" && script[i + 1] === "{") {
-      i = skipTemplateExpression(script, i + 1);
+      i = findClosingBrace(script, i + 1);
     } else {
       i++;
     }
@@ -6867,11 +7588,13 @@ function findAnonymousClass(script) {
 function splitScript(script) {
   const found = findAnonymousClass(script);
   if (!found) {
-    return { preamble: "", body: script, hasClass: false };
+    return { preamble: "", body: script, after: "", hasClass: false };
   }
+  const close = findClosingBrace(script, found.end - 1);
   return {
     preamble: script.slice(0, found.index),
-    body: script.slice(found.end),
+    body: script.slice(found.end, close),
+    after: script.slice(close + 1),
     hasClass: true
   };
 }
@@ -6907,33 +7630,83 @@ function buildClassSource(parts) {
   const [style, styleGlobal, html] = [parts.style, parts.styleGlobal, parts.html].map(
     (v) => String(v || "")
   );
-  let klass = parts.script || "";
-  if (!splitScript(klass).hasClass) {
-    klass = `class {
-${klass}
-}`;
-  }
-  const addField = (field) => {
-    klass = klass.replace(/\}\s*$/, () => `
-  ${field}
-}`);
-  };
+  const { preamble, body, after } = splitScript(parts.script || "");
+  const fields = [];
   if (style.trim()) {
-    addField(`CSS = \`:fez {
+    fields.push(`CSS = \`:fez {
 ${escapeTemplateLiteral(style)}
 }\``);
   }
   if (styleGlobal.trim()) {
-    addField(`CSS_GLOBAL = \`${escapeTemplateLiteral(styleGlobal)}\``);
+    fields.push(`CSS_GLOBAL = \`${escapeTemplateLiteral(styleGlobal)}\``);
   }
   if (/\w/.test(html)) {
-    addField(`HTML = \`${escapeTemplateLiteral(html.trim())}\``);
+    fields.push(`HTML = \`${escapeTemplateLiteral(html.trim())}\``);
   }
-  return klass;
+  return { preamble, klass: `class {${body}
+  ${fields.join("\n  ")}
+}`, after };
 }
 
 // src/fez/compile.js
 init_template_compiler_lib();
+init_request();
+
+// src/fez/lib/runtime-module.js
+var IMPORT_RE = /^[ \t]*import(?![\w$]|\s*[(.])\s*(?:([^'";]*?)\s*from\s*)?(['"])([^'"\n]+)\2\s*(?:with\s*(\{[^}]*\}))?[ \t]*;?/gm;
+var IMPORT_META_RE = /\bimport\.meta\b/g;
+function lowerModuleSyntax(code, base, imports = {}) {
+  let count = 0;
+  code = code.replace(IMPORT_RE, (statement, clause, _quote, specifier, attributes) => {
+    const url = JSON.stringify(resolveSpecifier(specifier, base, imports));
+    const load = `await import(${url}${attributes ? `, { with: ${attributes} }` : ""})`;
+    if (!clause) {
+      return `${load};`;
+    }
+    const module = `__fez_module_${count++}`;
+    return `const ${module} = ${load};${bindings(clause.trim(), module)}`;
+  });
+  const lowered = count > 0;
+  if (code.search(IMPORT_META_RE) >= 0) {
+    code = `const __fez_import_meta = { url: ${JSON.stringify(base)} };
+${code.replace(IMPORT_META_RE, "__fez_import_meta")}`;
+  }
+  return { code: lowered ? `return (async () => {
+${code}
+})();` : code, async: lowered };
+}
+function bindings(clause, module) {
+  const out = [];
+  let rest = clause;
+  const head = rest.match(/^([\w$]+)\s*(?:,\s*|$)/);
+  if (head) {
+    out.push(`const ${head[1]} = ${module}.default;`);
+    rest = rest.slice(head[0].length);
+  }
+  const namespace = rest.match(/^\*\s*as\s+([\w$]+)/);
+  if (namespace) {
+    out.push(`const ${namespace[1]} = ${module};`);
+  } else if (rest.startsWith("{")) {
+    const names = rest.slice(1, rest.lastIndexOf("}")).split(",").map((name) => name.trim()).filter(Boolean).map((name) => name.replace(/^(\S+)\s+as\s+([\w$]+)$/, "$1: $2"));
+    out.push(`const { ${names.join(", ")} } = ${module};`);
+  }
+  return out.join("");
+}
+function resolveSpecifier(specifier, base, imports) {
+  if (/^\.{0,2}\//.test(specifier)) {
+    return new URL(specifier, base).href;
+  }
+  if (/^[a-z][a-z\d+.-]*:/i.test(specifier)) {
+    return specifier;
+  }
+  if (imports[specifier]) {
+    return imports[specifier];
+  }
+  const prefix = Object.keys(imports).filter((key) => key.endsWith("/") && specifier.startsWith(key)).sort((a, b) => b.length - a.length)[0];
+  return prefix ? imports[prefix] + specifier.slice(prefix.length) : specifier;
+}
+
+// src/fez/compile.js
 var compileCache = /* @__PURE__ */ new Map();
 function definitionSource(node) {
   return node.nodeName === "TEMPLATE" ? decodeExpressionEntities(node.innerHTML) : node.innerHTML;
@@ -6945,6 +7718,9 @@ function compile(tagName, html) {
   if (arguments.length <= 1) {
     return compileBulk(tagName);
   }
+  return compileSource(tagName, html, document.baseURI);
+}
+function compileSource(tagName, html, base) {
   html = stripGeneratedNotice(html);
   if (hasTopLevelFezElements(html)) {
     if (tagName) {
@@ -6972,7 +7748,7 @@ function compile(tagName, html) {
   }
   const classCode = generateClassCode(tagName, parts);
   hideCustomElement(tagName);
-  executeClassCode(tagName, classCode);
+  executeClassCode(tagName, classCode, base);
   compileCache.set(tagName, { html });
   return Fez.index[tagName]?.class;
 }
@@ -6990,20 +7766,21 @@ function compileBulk(data) {
     }
     return compile(fezName, definitionSource(node));
   }
-  const root = data ? Fez.domRoot(data) : document.body;
+  const root = data ? Fez._.domRoot(data) : document.body;
   root.querySelectorAll("template[fez], xmp[fez]").forEach((n2) => compileBulk(n2));
 }
 function compileFromUrl(url) {
-  Fez.consoleLog(`Loading from ${url}`);
+  Fez._.consoleLog(`Loading from ${url}`);
   if (url.endsWith(".txt")) {
     Fez.head({ fez: url });
     return;
   }
-  Fez.fetch(url).then((content) => {
+  const base = new URL(url, document.baseURI).href;
+  loadText(url).then((content) => {
     const doc = new DOMParser().parseFromString(content, "text/html");
     const fezElements = doc.querySelectorAll("template[fez], xmp[fez]");
     if (fezElements.length > 0) {
-      const fileName = Fez.nameFromPath(url);
+      const fileName = Fez._.nameFromPath(url);
       indexFileDocs(fileName, content);
       fezElements.forEach((el) => {
         const name = el.getAttribute("fez");
@@ -7011,11 +7788,11 @@ function compileFromUrl(url) {
           console.error(`Fez: Invalid name "${name}". Must contain a dash.`);
           return;
         }
-        compile(name, definitionSource(el));
+        compileSource(name, definitionSource(el), base);
       });
     } else {
-      const name = Fez.nameFromPath(url);
-      compile(name, content);
+      const name = Fez._.nameFromPath(url);
+      compileSource(name, content, base);
     }
   }).catch((error) => {
     Fez.onError("compile", `Load error for "${url}": ${error.message}`);
@@ -7044,59 +7821,45 @@ function indexFileDocs(name, source) {
 function generateClassCode(tagName, parts) {
   assertStyleScope(tagName, parts.style, false);
   assertStyleScope(tagName, parts.styleGlobal, true);
-  const klass = buildClassSource(parts);
+  const { preamble, klass, after } = buildClassSource(parts);
   if (parts.demo?.trim()) {
     Fez.index.ensure(tagName).demo = closeCustomTags(parts.demo);
   }
   if (parts.info?.trim()) {
     Fez.index.ensure(tagName).info = closeCustomTags(parts.info);
   }
-  const { preamble: before, body: after } = splitScript(klass);
-  return `${before};
-
-window.Fez('${tagName}', class {
-${after})`;
+  return [
+    preamble,
+    `const __fez_class = ${klass};`,
+    after,
+    `__fez_class.FEZ_SCOPE = function (body) { return eval('(function () {' + body + '\\n})'); };`,
+    `window.Fez('${tagName}', __fez_class);`
+  ].join("\n");
 }
-function executeClassCode(tagName, code) {
-  if (code.includes("import ")) {
-    const importmapRe = /Fez\.head\(\s*\{\s*importmap\s*:\s*(\{[\s\S]*?\})\s*\}\s*\)\s*;?/g;
-    const collectedImports = {};
-    let match;
-    while ((match = importmapRe.exec(code)) !== null) {
-      try {
-        const imports = evaluate("a runtime .fez importmap", `return ${match[1]}`)();
-        Object.assign(collectedImports, imports);
-        const sorted = Object.entries(imports).sort((a, b) => b[0].length - a[0].length);
-        for (const [specifier, url] of sorted) {
-          const escaped = specifier.replace(/[.*+?^${}()|[\]\\\/]/g, "\\$&");
-          code = code.replace(new RegExp(`(from\\s+['"])${escaped}`, "g"), `$1${url}`);
-        }
-      } catch (e) {
-        Fez.consoleError(`importmap parse error: ${e.message}`);
-      }
-    }
-    code = code.replace(importmapRe, "");
-    if (Object.keys(collectedImports).length > 0) {
-      installImportmap(collectedImports);
-    }
-    Fez.head({ script: code }, (err) => {
-      if (err) {
-        Fez.consoleError(`Template "${tagName}" module load failed: ${err.message || err}`);
-        return;
-      }
-      queueMicrotask(() => {
-        if (!Fez.index[tagName]?.class) {
-          Fez.consoleError(`Template "${tagName}" possible compile error.`);
-        }
-      });
-    });
-  } else {
+var IMPORTMAP_RE = /Fez\.head\(\s*\{\s*importmap\s*:\s*(\{[\s\S]*?\})\s*\}\s*\)\s*;?/g;
+function executeClassCode(tagName, code, base) {
+  const imports = {};
+  for (const match of code.matchAll(IMPORTMAP_RE)) {
     try {
-      evaluate("a runtime .fez compile", code)();
+      Object.assign(imports, evaluate("a runtime .fez importmap", `return ${match[1]}`)());
     } catch (e) {
-      Fez.consoleError(`Template "${tagName}" compile error: ${e.message}`);
-      console.log(code);
+      Fez._.consoleError(`importmap parse error: ${e.message}`);
     }
+  }
+  if (Object.keys(imports).length) {
+    code = code.replace(IMPORTMAP_RE, "");
+    installImportmap(imports);
+  }
+  const lowered = lowerModuleSyntax(code, base, imports);
+  const failed = (e) => {
+    Fez._.consoleError(`Template "${tagName}" compile error: ${e.message}`);
+    console.log(lowered.code);
+  };
+  try {
+    const run = evaluate("a runtime .fez compile", lowered.code)();
+    run?.catch?.(failed);
+  } catch (e) {
+    failed(e);
   }
 }
 function installImportmap(imports) {
@@ -7164,7 +7927,7 @@ var GlobalState = {
     this.notify(key, void 0, oldValue);
   },
   notify(key, value, oldValue, writer) {
-    Fez.consoleLog(`Global state change for ${key}: ${value} (from ${oldValue})`);
+    Fez._.consoleLog(`Global state change for ${key}: ${value} (from ${oldValue})`);
     const subs = this.subs.get(key);
     if (subs) {
       for (const sub of subs) {
@@ -7251,7 +8014,7 @@ var GlobalState = {
         const rendered = !reads || component._fezGlobalReadsAll || reads.has(key);
         const selfWrite = writer === component && component._fezSilent;
         if (rendered && !selfWrite) {
-          component.fezNextTick(component.fezRender, "fezRender");
+          component.fezScheduleRender();
         }
       };
       keys.set(key, this.addSub(key, { fn, fez: component }));
@@ -7384,7 +8147,7 @@ function awaitHelper(component, awaitId, promiseOrValue, hasCatch = false) {
         result instanceof Error ? result : void 0
       );
     }
-    component.fezNextTick?.(component.fezRender, "fezRender");
+    component.fezScheduleRender?.();
   };
   promiseOrValue.then(
     (value) => settle("resolved", "value", value),
@@ -7506,10 +8269,11 @@ entryKey = (name) => reservedNames.has(name) ? ENTRY_PREFIX + name : name;
 var lib_default = index;
 
 // package.json
-var version = "4.1.1";
+var version = "4.2.6";
 
 // src/fez/lib/utility.js
 init_evaluate();
+init_request();
 function appendHeadHtml(html) {
   const container = document.createElement("div");
   container.innerHTML = html;
@@ -7536,13 +8300,15 @@ function appendHeadHtml(html) {
   }
 }
 var utility_default = (Fez3) => {
+  const util = Fez3.util = {};
+  Fez3._ = {};
   Fez3.nonce = () => {
-    if (Fez3._nonce === void 0 && typeof document !== "undefined") {
-      Fez3._nonce = document.querySelector("script[nonce]")?.nonce || void 0;
+    if (Fez3._.nonce === void 0 && typeof document !== "undefined") {
+      Fez3._.nonce = document.querySelector("script[nonce]")?.nonce || void 0;
     }
-    return Fez3._nonce || "";
+    return Fez3._.nonce || "";
   };
-  Fez3.runScript = (code) => {
+  Fez3._.runScript = (code) => {
     const script = document.createElement("script");
     if (Fez3.nonce()) {
       script.nonce = Fez3.nonce();
@@ -7576,14 +8342,14 @@ ${code}
     if (config.fez) {
       const fezPath = config.fez;
       if (fezPath.endsWith(".txt")) {
-        Fez3.fetch(fezPath).then((content) => {
+        loadText(fezPath).then((content) => {
           const basePath = fezPath.substring(0, fezPath.lastIndexOf("/") + 1);
           const lines = content.split("\n").map((line) => line.trim()).filter((line) => line && !line.startsWith("#"));
           const loads = lines.map((line) => {
             const path = line.endsWith(".fez") ? line : line + ".fez";
             const componentPath = path.startsWith("/") ? path : basePath + path;
-            const name2 = Fez3.nameFromPath(componentPath);
-            return Fez3.fetch(componentPath).then((componentContent) => Fez3.compile(name2, componentContent)).catch(
+            const name2 = Fez3._.nameFromPath(componentPath);
+            return loadText(componentPath).then((componentContent) => Fez3.compile(name2, componentContent)).catch(
               (error) => Fez3.onError("compile", `Load error for "${componentPath}": ${error.message}`)
             );
           });
@@ -7600,8 +8366,8 @@ ${code}
         });
         return;
       }
-      const name = Fez3.nameFromPath(fezPath);
-      Fez3.fetch(fezPath).then((content) => {
+      const name = Fez3._.nameFromPath(fezPath);
+      loadText(fezPath).then((content) => {
         Fez3.compile(name, content);
         if (callback) {
           callback();
@@ -7632,7 +8398,7 @@ ${code}
           }
         });
       } else {
-        Fez3.runScript(config.script);
+        Fez3._.runScript(config.script);
         if (callback) {
           callback();
         }
@@ -7701,94 +8467,8 @@ ${code}
     document.head.appendChild(element);
     return element;
   };
-  const FETCH_CACHE_TTL = 5 * 60 * 1e3;
-  const FETCH_CACHE_MAX_SIZE = 100;
-  Fez3.fetch = function(...args) {
-    Fez3._fetchCache ||= /* @__PURE__ */ new Map();
-    let method = "GET";
-    let url;
-    let callback;
-    if (typeof args[0] === "string" && /^[A-Z]+$/.test(args[0])) {
-      method = args.shift();
-    }
-    url = args.shift();
-    const opts = {};
-    let data = null;
-    if (typeof args[0] === "object") {
-      data = args.shift();
-    }
-    if (typeof args[0] === "function") {
-      callback = args.shift();
-    }
-    if (data) {
-      if (method === "GET") {
-        const params = new URLSearchParams(data);
-        url += (url.includes("?") ? "&" : "?") + params.toString();
-      } else if (method === "POST") {
-        const formData = new FormData();
-        for (const [key, value] of Object.entries(data)) {
-          formData.append(key, value);
-        }
-        opts.body = formData;
-      }
-    }
-    opts.method = method;
-    opts.headers = { "x-requested-with": "XMLHttpRequest", ...opts.headers };
-    const cacheKey = `${method}:${url}:${JSON.stringify(opts)}`;
-    const isGet = method === "GET";
-    const cached = isGet ? Fez3._fetchCache.get(cacheKey) : null;
-    if (cached && Date.now() - cached.timestamp < FETCH_CACHE_TTL) {
-      Fez3.consoleLog(`fetch cache hit: ${method} ${url}`);
-      if (callback) {
-        callback(cached.data);
-        return;
-      }
-      return Promise.resolve(cached.data);
-    }
-    const processResponse = (response) => {
-      if (!response.ok) {
-        throw new Error(`${response.status} ${response.statusText} for ${method} ${url}`.trim());
-      }
-      if (response.headers.get("content-type")?.includes("application/json")) {
-        return response.json();
-      }
-      return response.text();
-    };
-    const storeInCache = (key, data2) => {
-      if (Fez3._fetchCache.size >= FETCH_CACHE_MAX_SIZE) {
-        const oldestKey = Fez3._fetchCache.keys().next().value;
-        Fez3._fetchCache.delete(oldestKey);
-      }
-      Fez3._fetchCache.set(key, { data: data2, timestamp: Date.now() });
-    };
-    Fez3._fetchInflight ||= /* @__PURE__ */ new Map();
-    let request = isGet ? Fez3._fetchInflight.get(cacheKey) : null;
-    if (request) {
-      Fez3.consoleLog(`fetch inflight: ${method} ${url}`);
-    } else {
-      Fez3.consoleLog(`fetch live: ${method} ${url}`);
-      request = fetch(url, opts).then(processResponse).then((data2) => {
-        if (isGet) {
-          storeInCache(cacheKey, data2);
-        }
-        return data2;
-      });
-      if (isGet) {
-        request = request.finally(() => Fez3._fetchInflight.delete(cacheKey));
-        Fez3._fetchInflight.set(cacheKey, request);
-      }
-    }
-    if (callback) {
-      request.then((data2) => callback(data2)).catch((error) => Fez3.onError("fetch", error));
-      return;
-    }
-    return request;
-  };
-  Fez3.clearFetchCache = () => {
-    Fez3._fetchCache?.clear();
-    Fez3._fetchInflight?.clear();
-  };
-  Fez3.darkenColor = (color, percent = 20) => {
+  Fez3.req = request;
+  util.darkenColor = (color, percent = 20) => {
     const num2 = parseInt(color.replace("#", ""), 16);
     const amt = Math.round(2.55 * percent);
     const R = (num2 >> 16) - amt;
@@ -7796,7 +8476,7 @@ ${code}
     const B = (num2 & 255) - amt;
     return "#" + (16777216 + (R < 255 ? R < 1 ? 0 : R : 255) * 65536 + (G < 255 ? G < 1 ? 0 : G : 255) * 256 + (B < 255 ? B < 1 ? 0 : B : 255)).toString(16).slice(1);
   };
-  Fez3.lightenColor = (color, percent = 20) => {
+  util.lightenColor = (color, percent = 20) => {
     const num2 = parseInt(color.replace("#", ""), 16);
     const amt = Math.round(2.55 * percent);
     const R = (num2 >> 16) + amt;
@@ -7804,21 +8484,21 @@ ${code}
     const B = (num2 & 255) + amt;
     return "#" + (16777216 + (R < 255 ? R < 1 ? 0 : R : 255) * 65536 + (G < 255 ? G < 1 ? 0 : G : 255) * 256 + (B < 255 ? B < 1 ? 0 : B : 255)).toString(16).slice(1);
   };
-  Fez3.htmlEscape = (text) => {
+  util.htmlEscape = (text) => {
     if (text == null) {
       return "";
     }
     return String(text).replaceAll("&", "&amp;").replaceAll("'", "&apos;").replaceAll('"', "&quot;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
   };
-  Fez3.htmlAttr = (name, value) => htmlAttr(name, value, Fez3.htmlEscape);
-  Fez3.styleProp = styleProp;
-  Fez3.jsEscape = (value) => {
+  util.htmlAttr = (name, value) => htmlAttr(name, value, util.htmlEscape);
+  util.styleProp = styleProp;
+  util.jsEscape = (value) => {
     if (value == null) {
       return "";
     }
     return JSON.stringify(String(value)).slice(1, -1).replace(/['`$]/g, "\\$&");
   };
-  Fez3.domRoot = (data, name = "div") => {
+  Fez3._.domRoot = (data, name = "div") => {
     if (data instanceof Node) {
       return data;
     } else {
@@ -7827,7 +8507,7 @@ ${code}
       return root;
     }
   };
-  Fez3.activateNode = (node, klass = "active") => {
+  util.activateNode = (node, klass = "active") => {
     if (!node || !node.parentElement) {
       return;
     }
@@ -7836,44 +8516,44 @@ ${code}
     });
     node.classList.add(klass);
   };
-  Fez3.isTrue = (val) => {
+  util.isTrue = (val) => {
     return ["1", "true", "on"].includes(String(val).toLowerCase());
   };
-  Fez3.uid = /* @__PURE__ */ (() => {
+  util.uid = /* @__PURE__ */ (() => {
     let seq = 111;
     return () => "fez_uid_" + (++seq).toString(32);
   })();
-  Fez3.POINTER_SEQ = 0;
-  Fez3.POINTER = {};
-  Fez3.POINTER_CREATED = {};
+  Fez3._.POINTER_SEQ = 0;
+  Fez3._.POINTER = {};
+  Fez3._.POINTER_CREATED = {};
   Fez3.pointer = (func, opts = {}) => {
     if (typeof func === "function") {
-      const uid = ++Fez3.POINTER_SEQ;
+      const uid = ++Fez3._.POINTER_SEQ;
       if (opts.persist) {
-        Fez3.POINTER[uid] = func;
+        Fez3._.POINTER[uid] = func;
       } else {
-        Fez3.POINTER_CREATED[uid] = Date.now();
-        Fez3.POINTER[uid] = (...args) => {
+        Fez3._.POINTER_CREATED[uid] = Date.now();
+        Fez3._.POINTER[uid] = (...args) => {
           const result = func(...args);
-          delete Fez3.POINTER[uid];
-          delete Fez3.POINTER_CREATED[uid];
+          delete Fez3._.POINTER[uid];
+          delete Fez3._.POINTER_CREATED[uid];
           return result;
         };
       }
-      return `Fez.POINTER[${uid}]`;
+      return `Fez._.POINTER[${uid}]`;
     }
   };
-  Fez3.sweepPointers = () => {
+  Fez3._.sweepPointers = () => {
     const cutoff = Date.now() - 5 * 60 * 1e3;
-    for (const uid of Object.keys(Fez3.POINTER_CREATED)) {
-      if (Fez3.POINTER_CREATED[uid] < cutoff) {
-        delete Fez3.POINTER[uid];
-        delete Fez3.POINTER_CREATED[uid];
+    for (const uid of Object.keys(Fez3._.POINTER_CREATED)) {
+      if (Fez3._.POINTER_CREATED[uid] < cutoff) {
+        delete Fez3._.POINTER[uid];
+        delete Fez3._.POINTER_CREATED[uid];
       }
     }
   };
   if (typeof document !== "undefined") {
-    setInterval(Fez3.sweepPointers, 60 * 1e3);
+    setInterval(Fez3._.sweepPointers, 60 * 1e3);
   }
   Fez3.getFunction = (pointer) => {
     if (!pointer) {
@@ -7895,7 +8575,7 @@ ${code}
     return () => {
     };
   };
-  Fez3.onReady = (callback) => {
+  util.onReady = (callback) => {
     if (typeof document === "undefined") {
       callback();
     } else if (document.readyState === "loading") {
@@ -7910,29 +8590,29 @@ ${code}
       callback();
     }
   };
-  Fez3.fnv1 = (str) => {
-    let hash = 2166136261;
+  util.fnv1 = (str) => {
+    let hash2 = 2166136261;
     for (let i = 0; i < str.length; i++) {
-      hash ^= str.charCodeAt(i);
-      hash = Math.imul(hash, 16777619) >>> 0;
+      hash2 ^= str.charCodeAt(i);
+      hash2 = Math.imul(hash2, 16777619) >>> 0;
     }
-    return hash.toString(36);
+    return hash2.toString(36);
   };
-  Fez3.nameFromPath = (url) => {
+  Fez3._.nameFromPath = (url) => {
     const clean = String(url).split(/[?#]/)[0];
     const base = clean.split("/").pop() || "";
     return base.replace(/\.[^.]*$/, "");
   };
-  Fez3.untilTrue = (func, pingRate) => {
+  util.untilTrue = (func, pingRate) => {
     pingRate ||= 200;
     if (!func()) {
       setTimeout(() => {
-        Fez3.untilTrue(func, pingRate);
+        util.untilTrue(func, pingRate);
       }, pingRate);
     }
   };
   const DEFAULT_THROTTLE_DELAY = 200;
-  Fez3.throttle = (func, delay = DEFAULT_THROTTLE_DELAY) => {
+  util.throttle = (func, delay = DEFAULT_THROTTLE_DELAY) => {
     let lastRun = 0;
     let timeout;
     return function(...args) {
@@ -7952,7 +8632,7 @@ ${code}
       }
     };
   };
-  Fez3.isTruthy = (v) => {
+  util.isTruthy = (v) => {
     if (Array.isArray(v)) {
       return v.length > 0;
     }
@@ -7961,7 +8641,7 @@ ${code}
     }
     return !!v;
   };
-  Fez3.toPairs = (c) => {
+  util.toPairs = (c) => {
     if (Array.isArray(c)) {
       return c.map((v, i) => [v, i]);
     }
@@ -7974,7 +8654,7 @@ ${code}
     const json = encodeURIComponent(JSON.stringify(opts));
     return `<${tag} data-props="${json}">${html}</${tag}>`;
   };
-  Fez3.typeof = (data) => {
+  util.typeof = (data) => {
     if (data === null || data === void 0) {
       return "u";
     }
@@ -7998,13 +8678,268 @@ ${code}
   };
 };
 
+// src/fez/lib/url.js
+var MARK = Symbol.for("fez.url");
+var SHORTCUTS = [
+  "proto",
+  "host",
+  "port",
+  "path",
+  "pqs",
+  "qs",
+  "hpath",
+  "hqs",
+  "anchor",
+  "href",
+  "push",
+  "replace"
+];
+var hasLocation = () => typeof location !== "undefined";
+var currentHref = () => hasLocation() ? location.href : "http://localhost/";
+var blank = (value) => value == null || value === false || value === "";
+var safeDecode = (value) => {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+};
+var encodeQuery = (value) => encodeURIComponent(String(value)).replace(
+  /%(3A|2F|2C|40|5B|5D|24|21|27|28|29|2A|3B)/gi,
+  (m) => decodeURIComponent(m)
+);
+var encodeNoSlash = (v) => encodeQuery(v).replace(/\//g, "%2F");
+var CODECS = {
+  _qs: { decode: (v) => safeDecode(v.replace(/\+/g, " ")), encode: encodeQuery },
+  _hqs: { decode: (v) => safeDecode(v.replace(/\+/g, " ")), encode: encodeNoSlash },
+  _pqs: { decode: safeDecode, encode: encodeNoSlash }
+};
+var encodePath = (value) => String(value).replace(/[^A-Za-z0-9\-._~!$&'()*+,;=:@/%]/g, (c) => encodeURIComponent(c));
+var parsePairs = (raw) => raw ? raw.split("&").filter(Boolean).map((pair) => {
+  const at = pair.indexOf("=");
+  return at === -1 ? [pair, null] : [pair.slice(0, at), pair.slice(at + 1)];
+}) : [];
+var joinPairs = (pairs2, sep, glue) => pairs2.map(([k, v]) => v === null ? k : `${k}${glue}${v}`).join(sep);
+var splitPath = (pathname) => {
+  const parts = pathname.split("/");
+  const pairs2 = [];
+  let seg;
+  while (parts.length > 1 && (seg = parts[parts.length - 1]).includes(":") && seg[0] !== ":") {
+    parts.pop();
+    const at = seg.indexOf(":");
+    pairs2.unshift([seg.slice(0, at), seg.slice(at + 1)]);
+  }
+  return { path: parts.join("/") || "/", pairs: pairs2 };
+};
+var FezUrl = class {
+  constructor(href) {
+    const url = new URL(href == null ? currentHref() : String(href), currentHref());
+    const { path, pairs: pairs2 } = splitPath(url.pathname);
+    this._proto = url.protocol.slice(0, -1);
+    this._host = url.hostname;
+    this._port = url.port;
+    this._path = path;
+    this._pqs = pairs2;
+    this._qs = parsePairs(url.search.slice(1));
+    this._hpath = "";
+    this._hqs = [];
+    this._anchor = "";
+    this._parseFragment(url.hash.slice(1));
+  }
+  get [MARK]() {
+    return true;
+  }
+  _parseFragment(raw) {
+    const mark = raw.indexOf("?");
+    const head = mark === -1 ? raw : raw.slice(0, mark);
+    const query = mark === -1 ? "" : raw.slice(mark + 1);
+    if (head.includes("/")) {
+      this._hpath = head;
+      this._hqs = parsePairs(query);
+    } else if (head === "") {
+      this._hqs = parsePairs(query);
+    } else if (mark === -1 && head.includes("=")) {
+      this._hqs = parsePairs(head);
+    } else {
+      this._anchor = raw;
+    }
+  }
+  // one key/value list: read a key, read all as an object, write a key, write
+  // an object, or clear the list with null
+  _pairs(list, key, value, arity) {
+    const { decode, encode } = CODECS[list];
+    if (arity === 0) {
+      const out = {};
+      for (const [k, v] of this[list]) {
+        const name2 = decode(k);
+        if (!(name2 in out)) {
+          out[name2] = v === null ? "" : decode(v);
+        }
+      }
+      return out;
+    }
+    if (key === null) {
+      this[list] = [];
+      return this;
+    }
+    if (typeof key === "object") {
+      for (const [k, v] of Object.entries(key)) {
+        this._pairs(list, k, v, 2);
+      }
+      return this;
+    }
+    const name = String(key);
+    const index2 = this[list].findIndex(([k]) => decode(k) === name);
+    if (arity === 1) {
+      if (index2 === -1) {
+        return void 0;
+      }
+      const raw = this[list][index2][1];
+      return raw === null ? "" : decode(raw);
+    }
+    const rest = this[list].filter(([k]) => decode(k) !== name);
+    if (!blank(value)) {
+      rest.splice(index2 === -1 ? rest.length : index2, 0, [encode(name), encode(value)]);
+    }
+    this[list] = rest;
+    return this;
+  }
+  proto(value) {
+    if (arguments.length === 0) {
+      return this._proto;
+    }
+    this._proto = String(value).replace(/:\/*$/, "");
+    return this;
+  }
+  host(value) {
+    if (arguments.length === 0) {
+      return this._host;
+    }
+    this._host = String(value);
+    return this;
+  }
+  // '' for the protocol's default port
+  port(value) {
+    if (arguments.length === 0) {
+      return this._port;
+    }
+    this._port = blank(value) ? "" : String(value);
+    return this;
+  }
+  // the path without its /key:value params; trailing ones in a written path
+  // are merged into pqs
+  path(value) {
+    if (arguments.length === 0) {
+      return this._path;
+    }
+    const { path, pairs: pairs2 } = splitPath(
+      encodePath(blank(value) ? "/" : value).replace(/^(?!\/)/, "/")
+    );
+    this._path = path;
+    for (const [k, v] of pairs2) {
+      this._pairs("_pqs", safeDecode(k), safeDecode(v), 2);
+    }
+    return this;
+  }
+  // /key:value path params; writing one drops the same key from the query
+  pqs(key, value) {
+    if (key && typeof key === "object") {
+      for (const [k, v] of Object.entries(key)) {
+        this.pqs(k, v);
+      }
+      return this;
+    }
+    const result = this._pairs("_pqs", key, value, arguments.length);
+    if (arguments.length === 2 && key !== null) {
+      this._pairs("_qs", key, null, 2);
+    }
+    return result;
+  }
+  qs(key, value) {
+    return this._pairs("_qs", key, value, arguments.length);
+  }
+  // the fragment route ('/some/hpath'), '' when the fragment is not a route.
+  // A path without a '/' becomes '/path', so it parses back as a route.
+  hpath(value) {
+    if (arguments.length === 0) {
+      return this._hpath;
+    }
+    this._hpath = blank(value) ? "" : encodePath(String(value).includes("/") ? value : `/${value}`);
+    this._anchor = "";
+    return this;
+  }
+  // the fragment query, on a route (#/path?a=1) or alone (#a=1)
+  hqs(key, value) {
+    const result = this._pairs("_hqs", key, value, arguments.length);
+    if (result === this) {
+      this._anchor = "";
+    }
+    return result;
+  }
+  // a plain #anchor; writing one drops the hash route and its query
+  anchor(value) {
+    if (arguments.length === 0) {
+      return this._anchor;
+    }
+    this._anchor = blank(value) ? "" : String(value).replace(/^#/, "");
+    this._hpath = "";
+    this._hqs = [];
+    return this;
+  }
+  _origin() {
+    return `${this._proto}://${this._host}${this._port ? `:${this._port}` : ""}`;
+  }
+  _relative() {
+    const path = this._pqs.length ? `${this._path.replace(/\/$/, "")}/${joinPairs(this._pqs, "/", ":")}` : this._path;
+    const qs = this._qs.length ? `?${joinPairs(this._qs, "&", "=")}` : "";
+    const hqs = joinPairs(this._hqs, "&", "=");
+    let fragment = "";
+    if (this._hpath) {
+      fragment = `#${this._hpath}${hqs ? `?${hqs}` : ""}`;
+    } else if (hqs) {
+      fragment = `#${hqs}`;
+    } else if (this._anchor) {
+      fragment = `#${this._anchor}`;
+    }
+    return path + qs + fragment;
+  }
+  // always absolute
+  href() {
+    return this._origin() + this._relative();
+  }
+  // relative on the page's own origin, absolute elsewhere
+  toString() {
+    const same = !hasLocation() || this._origin() === location.origin;
+    return same ? this._relative() : this.href();
+  }
+  // Write to history without fetching. Goes through the page's primary
+  // Fez.pjax (window.Fez), so its Back/Forward bookkeeping stays right even
+  // when this copy of fez was inlined into a second bundle.
+  push() {
+    const pjax = window.Fez?.pjax;
+    pjax ? pjax.push(this.toString()) : window.history.pushState({}, "", this.toString());
+  }
+  replace() {
+    const pjax = window.Fez?.pjax;
+    pjax ? pjax.replace(this.toString()) : window.history.replaceState({}, "", this.toString());
+  }
+};
+var isFezUrl = (value) => !!value?.[MARK];
+function attachUrl(Fez3) {
+  const url = (href) => new FezUrl(href);
+  for (const name of SHORTCUTS) {
+    url[name] = (...args) => new FezUrl()[name](...args);
+  }
+  Fez3.url = url;
+}
+
 // src/fez/utils/css_mixin.js
 var CssMixins = {};
 var escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 var declRe = (key) => new RegExp(`(^|[\\s{;])(?::|@include\\s+)${escapeRe(key)}\\s*;`, "g");
 var blockRe = (key) => new RegExp(`(^|[\\s{;])(?::|@include\\s+)${escapeRe(key)}(?=\\s+\\{)`, "g");
 var css_mixin_default = (Fez3) => {
-  Fez3.cssMixin = (name, content) => {
+  Fez3.css.mixin = (name, content) => {
     if (content !== void 0) {
       CssMixins[name] = { body: content, decl: declRe(name), block: blockRe(name) };
       return;
@@ -8018,16 +8953,16 @@ var css_mixin_default = (Fez3) => {
     }
     return name;
   };
-  Fez3.cssMixin("mobile", "@media (max-width: 767px)");
-  Fez3.cssMixin("tablet", "@media (min-width: 768px) and (max-width: 1023px)");
-  Fez3.cssMixin("desktop", "@media (min-width:  1200px)");
-  Fez3.cssMixin("dark", "&:where(.dark, .dark *)");
+  Fez3.css.mixin("mobile", "@media (max-width: 767px)");
+  Fez3.css.mixin("tablet", "@media (min-width: 768px) and (max-width: 1023px)");
+  Fez3.css.mixin("desktop", "@media (min-width:  1200px)");
+  Fez3.css.mixin("dark", "&:where(.dark, .dark *)");
 };
 
 // src/fez/root.js
 var Fez2 = (name, klass) => {
   if (typeof name === "number") {
-    const fez = Fez2.instances.get(name);
+    const fez = Fez2._.instances.get(name);
     if (fez) {
       return fez;
     }
@@ -8080,13 +9015,11 @@ var Fez2 = (name, klass) => {
 Fez2.WINDOW_EVENTS = WINDOW_EVENTS;
 Fez2.version = version;
 Fez2.index = lib_default;
-Fez2.instanceCount = 0;
-Fez2.instances = /* @__PURE__ */ new Map();
 Fez2.find = (onode, name) => {
   let node = typeof onode === "string" ? document.body.querySelector(onode) : onode;
   if (node?.root && node.UID) {
     node = node.root;
-  } else if (node?.jquery) {
+  } else if (node?.jquery || Array.isArray(node)) {
     node = node[0];
   }
   if (!node?.closest) {
@@ -8103,13 +9036,14 @@ Fez2.find = (onode, name) => {
     selector
   });
 };
-Fez2.cssClass = (text) => {
+Fez2.css = (text) => {
   const name = cssHash(text);
   injectCss(flattenCss(`.${name} { ${text} }`));
   return name;
 };
-Fez2.extractCss = extractCss;
-Fez2.globalCss = (cssClass, opts = {}) => {
+Fez2.css.extract = extractCss;
+Fez2.css.scoped = typeof CSSScopeRule !== "undefined" && !/Version\/26\.[0-3]\b|OS 26_[0-3]\b/.test(globalThis.navigator?.userAgent || "");
+Fez2.css.global = (cssClass, opts = {}) => {
   if (typeof cssClass === "function") {
     cssClass = cssClass();
   }
@@ -8117,31 +9051,17 @@ Fez2.globalCss = (cssClass, opts = {}) => {
   if (opts.wrap) {
     text = `:fez { ${text} }`;
   }
-  text = Fez2.cssMixin(text);
+  text = Fez2.css.mixin(text);
   if (opts.name) {
     text = text.replace(/:fez\b/g, `.fez.${opts.name}-fez`);
   }
-  return injectCss(flattenCss(text));
+  return injectCss(flattenCss(text, { scope: Fez2.css.scoped ? opts.name : null }));
 };
 attachMorph(Fez2);
 Fez2.subscribe = subscribe;
 Fez2.publish = publish;
 Fez2.localStorage = localstorage_default;
 Fez2.transitions = transitions;
-Fez2.animateSize = animateSize;
-Fez2.fezAwait = awaitHelper;
-Fez2.consoleError = (text, show) => {
-  text = `Fez: ${text}`;
-  console.error(text);
-  if (show) {
-    return `<span style="border: 1px solid red; font-size: 14px; padding: 3px 7px; background: #fee; border-radius: 4px;">${text}</span>`;
-  }
-};
-Fez2.consoleLog = (text) => {
-  if (Fez2.LOG) {
-    console.log(`Fez: ${String(text).substring(0, 180)}`);
-  }
-};
 Fez2.onError = (kind, message, context) => {
   let componentName = context?.componentName || context?.name;
   if (!componentName && typeof message === "string") {
@@ -8165,14 +9085,31 @@ Fez2.onError = (kind, message, context) => {
   return fullMessage;
 };
 utility_default(Fez2);
+attachDollar(Fez2);
+attachUrl(Fez2);
 css_mixin_default(Fez2);
 Fez2.compile = compile;
-Fez2.stripGeneratedNotice = stripGeneratedNotice;
-Fez2.createTemplate = createTemplate;
 Fez2.state = global_state_default;
-Fez2.dump = dump_default;
-Fez2.highlightAll = highlight_all_default;
-Fez2.onReady(() => Fez2.consoleLog("Fez.LOG === true, logging enabled."));
+Fez2.dev = { dump: dump_default, highlightAll: highlight_all_default };
+Fez2.util.animateSize = animateSize;
+Fez2._.stripGeneratedNotice = stripGeneratedNotice;
+Fez2._.fezAwait = awaitHelper;
+Fez2._.createTemplate = createTemplate;
+Fez2._.instanceCount = 0;
+Fez2._.instances = /* @__PURE__ */ new Map();
+Fez2._.consoleError = (text, show) => {
+  text = `Fez: ${text}`;
+  console.error(text);
+  if (show) {
+    return `<span style="border: 1px solid red; font-size: 14px; padding: 3px 7px; background: #fee; border-radius: 4px;">${text}</span>`;
+  }
+};
+Fez2._.consoleLog = (text) => {
+  if (Fez2.LOG) {
+    console.log(`Fez: ${String(text).substring(0, 180)}`);
+  }
+};
+Fez2.util.onReady(() => Fez2._.consoleLog("Fez.LOG === true, logging enabled."));
 var root_default = Fez2;
 
 // src/fez/pjax/onclick.js
@@ -8279,76 +9216,6 @@ function createOnClick(Pjax) {
   return PjaxOnClick;
 }
 
-// src/fez/pjax/url-state.js
-function attachUrlState(Pjax) {
-  const write = (href, opts) => {
-    if (opts.href) {
-      return href;
-    }
-    return opts.replace ? Pjax.replace(href) : Pjax.push(href);
-  };
-  const urlParam = (part, key, value, opts) => {
-    const url = new URL(location.href);
-    const params = new URLSearchParams(url[part].slice(1));
-    if (typeof value === "undefined") {
-      return params.get(key) ?? void 0;
-    }
-    if (value === null || value === false) {
-      params.delete(key);
-    } else {
-      params.set(key, value);
-    }
-    url[part] = params.toString();
-    return write(url.pathname + url.search + url.hash, opts);
-  };
-  const hashParts = () => {
-    const raw = location.hash.replace(/^#/, "");
-    const mark = raw.indexOf("?");
-    const path = mark === -1 ? raw : raw.slice(0, mark);
-    const query = mark === -1 ? "" : raw.slice(mark + 1);
-    return { path, query, route: path.includes("/") };
-  };
-  const hashHref = (fragment) => {
-    const url = new URL(location.href);
-    url.hash = fragment;
-    return url.pathname + url.search + url.hash;
-  };
-  Pjax.qs = (key, value, opts = {}) => urlParam("search", key, value, opts);
-  Pjax.hash = (key, value, opts = {}) => urlParam("hash", key, value, opts);
-  Pjax.hpath = (value, opts = {}) => {
-    const parts = hashParts();
-    if (typeof value === "undefined") {
-      return parts.route ? parts.path.split("/").filter(Boolean).pop() || "" : "";
-    }
-    const clean = String(value || "").replace(/^\/+|\/+$/g, "");
-    let query = "";
-    if (clean) {
-      query = typeof opts.qs === "undefined" ? parts.query : new URLSearchParams(opts.qs).toString();
-    } else if (typeof opts.qs !== "undefined") {
-      query = new URLSearchParams(opts.qs).toString();
-    }
-    const fragment = clean ? `/${clean}${query ? `?${query}` : ""}` : query ? `?${query}` : "";
-    return write(hashHref(fragment), opts);
-  };
-  Pjax.hqs = (key, value, opts = {}) => {
-    const parts = hashParts();
-    if (!parts.route) {
-      return void 0;
-    }
-    const params = new URLSearchParams(parts.query);
-    if (typeof value === "undefined") {
-      return params.get(key) ?? void 0;
-    }
-    if (value === null || value === false) {
-      params.delete(key);
-    } else {
-      params.set(key, value);
-    }
-    const query = params.toString();
-    return write(hashHref(parts.path + (query ? `?${query}` : "")), opts);
-  };
-}
-
 // src/fez/pjax/scripts.js
 var isInlineJs = (script) => {
   if (script.getAttribute("src") || script.getAttribute("fez")) {
@@ -8367,9 +9234,9 @@ var execute = (script, nonce) => {
   }
   const code = script.textContent;
   if (script.hasAttribute("pjax-delay")) {
-    requestAnimationFrame(() => root_default.runScript(code));
+    requestAnimationFrame(() => root_default._.runScript(code));
   } else {
-    root_default.runScript(code);
+    root_default._.runScript(code);
   }
 };
 function runScripts(node, nonce) {
@@ -8579,7 +9446,7 @@ function createPjax() {
           opts[key] = value;
         }
       }
-      let href = what || null;
+      let href = isFezUrl(what) ? String(what) : what || null;
       if (href?.nodeType === 1 || typeof href === "string" && href[0] === "#") {
         if (opts.target) {
           Pjax.error("target given twice - pass a #selector/element or opts.target, not both");
@@ -8644,10 +9511,10 @@ function createPjax() {
       return href;
     }
     static _abort(key) {
-      for (const [k, controller] of Pjax.requests) {
+      for (const [k, req] of Pjax.requests) {
         if (key === "full" || k === key) {
           Pjax.requests.delete(k);
-          controller.abort();
+          req.abort();
         }
       }
     }
@@ -8943,15 +9810,12 @@ function createPjax() {
         return false;
       }
       Pjax._abort(this.key);
-      const controller = new AbortController();
-      Pjax.requests.set(this.key, controller);
-      this.request(controller);
+      this.request();
       return true;
     }
     // Never throws: every outcome ends in emitDone, redirect or resolve(null).
-    async request(controller) {
-      const timer = setTimeout(() => controller.abort("timeout"), Pjax.config.timeout || 1e4);
-      const headers = { "x-requested-with": "XMLHttpRequest" };
+    async request() {
+      const headers = {};
       if (this.fresh) {
         headers["cache-control"] = "no-cache";
       }
@@ -8959,42 +9823,40 @@ function createPjax() {
       if (this.layout) {
         headers["x-pjax-layout"] = this.layout;
       }
-      let res;
-      let html;
-      try {
-        res = await fetch(this.href, {
-          method: this.method || "GET",
-          headers,
-          body: this.body,
-          signal: controller.signal
-        });
-        html = await res.text();
-      } catch (err) {
-        if (Pjax.requests.get(this.key) === controller) {
-          Pjax.requests.delete(this.key);
-        }
-        if (!controller.signal.aborted) {
-          Pjax.error("Net error: Server response not received (Pjax)");
-          console.error(err);
-          this.emitDone({ status: 0, error: "network" });
-        } else if (controller.signal.reason === "timeout") {
-          Pjax.error(`Request timeout: ${this.href}`);
-          this.emitDone({ status: 0, error: "timeout" });
-          this.redirect();
-        } else {
-          this.emitDone({ status: 0, error: "abort" });
-        }
-        return;
-      } finally {
-        clearTimeout(timer);
+      const req = root_default.req({
+        url: this.href,
+        method: this.method || "GET",
+        headers,
+        data: this.body,
+        timeout: Pjax.config.timeout || 1e4
+      });
+      Pjax.requests.set(this.key, req);
+      const res = await req;
+      const current = Pjax.requests.get(this.key) === req;
+      if (current) {
+        Pjax.requests.delete(this.key);
       }
-      if (Pjax.requests.get(this.key) !== controller) {
+      if (res.error === "network") {
+        Pjax.error("Net error: Server response not received (Pjax)");
+        this.emitDone({ status: 0, error: "network" });
+        return;
+      }
+      if (res.error === "timeout") {
+        Pjax.error(`Request timeout: ${this.href}`);
+        this.emitDone({ status: 0, error: "timeout" });
+        this.redirect();
+        return;
+      }
+      if (res.error === "abort") {
+        this.emitDone({ status: 0, error: "abort" });
+        return;
+      }
+      if (!current) {
         this.resolve(null);
         return;
       }
-      Pjax.requests.delete(this.key);
       try {
-        this.handleResponse(res, html);
+        this.handleResponse(res, res.text);
       } catch (err) {
         Pjax.error(`Response failed: ${err?.message || err}`);
         console.error(err);
@@ -9120,7 +9982,6 @@ function createPjax() {
       }
     }
   }
-  attachUrlState(Pjax);
   Pjax.PjaxOnClick = createOnClick(Pjax);
   return Pjax;
 }
@@ -9133,10 +9994,6 @@ function bootPjax() {
   root_default.pjax = createPjax();
   root_default.load = (...args) => root_default.pjax.load(...args);
   root_default.refresh = (...args) => root_default.pjax.refresh(...args);
-  root_default.qs = (...args) => root_default.pjax.qs(...args);
-  root_default.hash = (...args) => root_default.pjax.hash(...args);
-  root_default.hpath = (...args) => root_default.pjax.hpath(...args);
-  root_default.hqs = (...args) => root_default.pjax.hqs(...args);
   root_default.runScripts = (node, csp) => runScripts(node, responseNonce(csp));
   const boot = () => {
     const container = document.getElementsByTagName?.("pjax")[0] || document.getElementsByClassName?.("pjax")[0];
@@ -9157,7 +10014,7 @@ var fezPrimary = hasDOM && !window.Fez;
 if (fezPrimary) {
   window.FezBase = FezBase;
   window.Fez = root_default;
-  root_default._nonce = document.currentScript?.nonce || void 0;
+  root_default._.nonce = document.currentScript?.nonce || void 0;
   Promise.resolve().then(() => init_defaults());
   bootPjax();
 }

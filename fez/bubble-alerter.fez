@@ -57,6 +57,6 @@
     }
   </script>
 
-  <p>Shuld trigger message in bubble alerter and not outside</p>
+  <p>Should trigger message in bubble alerter and not outside</p>
   <button class="btn-sm" onclick="fez.sendEvent()">Trigger from child</button>
 </xmp>
