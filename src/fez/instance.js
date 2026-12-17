@@ -842,11 +842,17 @@ export default class FezBase {
   /**
    * Async work tied to dependencies: this.task('user', ([id], { signal }) =>
    * fetch(url(id), { signal }).then(r => r.json()), () => [this.props.id]).
-   * The promise lands in this.state[key] for {#await state.user}. fn runs now
-   * and again whenever deps() (an array, compared with Object.is) changes; a
+   * The promise lands in this.state[key] for {#await state.user}. fn starts
+   * (in a microtask) now and again whenever deps() (an array, compared with
+   * Object.is) changes; a
    * rerun and destroy abort the previous signal. Returns { run, abort }.
+   * Without a key (this.task(fn, deps)) nothing lands in state: fn writes its
+   * own results, checking signal.aborted after each await (latest run wins).
    */
   task(key, fn, deps) {
+    if (typeof key === 'function') {
+      [key, fn, deps] = [Symbol('task'), key, fn];
+    }
     const tasks = (this._fezTasks ||= new Map());
     if (tasks.size === 0) {
       this.addOnDestroy(() => {
@@ -874,8 +880,23 @@ export default class FezBase {
     t.controller?.abort();
     const controller = (t.controller = new AbortController());
     t.args = args;
-    const promise = (t.promise = new Promise((resolve) =>
-      resolve(t.fn(args, { signal: controller.signal })),
+    // fn starts in a microtask, never inside a render pass (where deps are
+    // checked): its writes then schedule renders like any outside write, and
+    // its reads are not taken for template reads. A run aborted before it
+    // started never calls fn.
+    const { signal } = controller;
+    const promise = (t.promise = new Promise((resolve, reject) =>
+      queueMicrotask(() => {
+        if (signal.aborted) {
+          reject(signal.reason);
+          return;
+        }
+        try {
+          resolve(t.fn(args, { signal }));
+        } catch (error) {
+          reject(error);
+        }
+      }),
     ));
     // a settled run is never aborted: its signal listeners would fire for nothing
     const settled = () => {
@@ -884,18 +905,22 @@ export default class FezBase {
       }
     };
     // a failure is reported for the current run only, never a superseded or
-    // aborted one, and only when the last render did not read the key
-    // ({#await} reports those itself)
+    // aborted one, and for a keyed task only when the last render did not read
+    // the key ({#await} reports those itself)
+    const keyed = typeof key === 'string';
     promise.then(settled, (error) => {
       settled();
       if (controller.signal.aborted) {
         return;
       }
-      if (!this._fezReadsAll && !this._fezReads?.has(key)) {
-        this.fezError('task', `task "${key}" failed: ${error?.message || error}`, error);
+      if (!keyed || (!this._fezReadsAll && !this._fezReads?.has(key))) {
+        const name = keyed ? `task "${key}"` : 'task';
+        this.fezError('task', `${name} failed: ${error?.message || error}`, error);
       }
     });
-    this.state[key] = promise;
+    if (keyed) {
+      this.state[key] = promise;
+    }
     return promise;
   }
 

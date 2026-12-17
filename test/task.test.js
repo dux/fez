@@ -83,17 +83,36 @@ afterEach(() => {
 });
 
 describe("this.task()", () => {
-  test("first run at creation assigns a pending promise, then the value", async () => {
+  test("a run starts in a microtask; the pending promise lands in state at once", async () => {
     fez = make();
     const { calls, fn } = loader();
     fez.props = { id: 1 };
     fez.task("user", fn, () => [fez.props.id]);
-    expect(calls.length).toBe(1);
     expect(fez.state.user).toBeInstanceOf(Promise);
+    expect(calls.length).toBe(0);
     mount(fez);
+    await tick();
     expect(calls.length).toBe(1);
     calls[0].resolve({ name: "A" });
     expect(await fez.state.user).toEqual({ name: "A" });
+  });
+
+  test("fn never runs inside the render pass, so its reads are not template reads", async () => {
+    fez = make({ rendered: [] });
+    fez._stateRaw.other = 1;
+    let rendering;
+    fez.task("user", () => {
+      rendering = fez._isRendering;
+      return fez.state.other;
+    }, () => [fez.props.id]);
+    mount(fez);
+    fez.props = { id: 2 };
+    fez.fezScheduleRender();
+    fez.flush();
+    await tick();
+    expect(rendering).toBe(false);
+    fez.state.other = 2; // read only by fn: schedules nothing
+    expect(fez._queued).toBe(false);
   });
 
   test("sync return and sync throw become promises", async () => {
@@ -114,11 +133,12 @@ describe("this.task()", () => {
     fez.props = { id: 1 };
     fez.task("user", fn, () => [fez.props.id]);
     mount(fez);
-    expect(calls.length).toBe(1);
+    await tick();
 
     fez.props = { id: 2 };
     fez.fezScheduleRender();
     fez.flush();
+    await tick();
     expect(calls.length).toBe(2);
     expect(calls[0].signal.aborted).toBe(true);
     expect(calls[1].signal.aborted).toBe(false);
@@ -130,7 +150,17 @@ describe("this.task()", () => {
     expect(await current).toBe("fresh");
   });
 
-  test("unchanged deps do not rerun", () => {
+  test("a run superseded before it started never calls fn", async () => {
+    fez = make();
+    const { calls, fn } = loader();
+    const ctl = fez.task("user", fn);
+    ctl.run();
+    await tick();
+    expect(calls.length).toBe(1);
+    expect(errors.length).toBe(0);
+  });
+
+  test("unchanged deps do not rerun", async () => {
     fez = make();
     const { calls, fn } = loader();
     fez.props = { id: 1, list: [1] };
@@ -138,45 +168,52 @@ describe("this.task()", () => {
     mount(fez);
     fez.fezScheduleRender();
     fez.flush();
+    await tick();
     expect(calls.length).toBe(1);
   });
 
-  test("a deps length change reruns", () => {
+  test("a deps length change reruns", async () => {
     fez = make();
     const { calls, fn } = loader();
     let deps = [1];
     fez.task("user", fn, () => deps);
     mount(fez);
+    await tick();
     deps = [1, 2];
     fez.fezScheduleRender();
     fez.flush();
+    await tick();
     expect(calls.length).toBe(2);
   });
 
-  test("deps reads are tracked: a write to a state key used only in deps reruns", () => {
+  test("deps reads are tracked: a write to a state key used only in deps reruns", async () => {
     fez = make();
     const { calls, fn } = loader();
     fez._stateRaw.id = 1;
     fez.task("user", fn, () => [fez.state.id]);
     mount(fez);
+    await tick();
     expect(fez._queued).toBe(false);
     fez.state.id = 2; // outside a render: schedules because deps read it
     expect(fez._queued).toBe(true);
     fez.flush();
+    await tick();
     expect(calls.length).toBe(2);
     expect(calls[1].args).toEqual([2]);
   });
 
-  test("destroy aborts the current run and tasks never rerun", () => {
+  test("destroy aborts the current run and tasks never rerun", async () => {
     fez = make();
     const { calls, fn } = loader();
     fez.props = { id: 1 };
     fez.task("user", fn, () => [fez.props.id]);
     mount(fez);
+    await tick();
     fez.fezOnDestroy();
     expect(calls[0].signal.aborted).toBe(true);
     fez.props = { id: 2 };
     fez.fezCheckTasks();
+    await tick();
     expect(calls.length).toBe(1);
   });
 
@@ -184,7 +221,9 @@ describe("this.task()", () => {
     fez = make({ rendered: [] });
     const { calls, fn } = loader();
     const ctl = fez.task("user", fn, () => [fez.props.id]);
+    await tick();
     ctl.run();
+    await tick();
     calls[0].reject(new Error("old"));
     ctl.abort();
     calls[1].reject(new Error("aborted"));
@@ -197,6 +236,7 @@ describe("this.task()", () => {
     const { calls, fn } = loader();
     fez.task("user", fn);
     mount(fez);
+    await tick();
     calls[0].reject(new Error("down"));
     await tick();
     expect(errors.length).toBe(1);
@@ -209,6 +249,7 @@ describe("this.task()", () => {
     const { calls, fn } = loader();
     fez.task("user", fn);
     mount(fez);
+    await tick();
     calls[0].reject(new Error("down"));
     await tick();
     expect(errors.length).toBe(0);
@@ -220,8 +261,10 @@ describe("this.task()", () => {
     let n = 1;
     const ctl = fez.task("user", fn, () => [n]);
     mount(fez);
+    await tick();
     n = 5;
     const p = ctl.run();
+    await tick();
     expect(calls.length).toBe(2);
     expect(calls[0].signal.aborted).toBe(true);
     expect(calls[1].args).toEqual([5]);
@@ -229,17 +272,55 @@ describe("this.task()", () => {
     // the render sees the same deps: no second rerun
     fez.fezScheduleRender();
     fez.flush();
+    await tick();
     expect(calls.length).toBe(2);
     calls[1].resolve("ok");
     expect(await p).toBe("ok");
   });
 
-  test("abort() aborts the current signal", () => {
+  test("abort() aborts the current signal", async () => {
     fez = make();
     const { calls, fn } = loader();
     const ctl = fez.task("user", fn);
+    await tick();
     ctl.abort();
     expect(calls[0].signal.aborted).toBe(true);
+  });
+
+  test("a keyless task writes nothing to state and the latest run wins", async () => {
+    fez = make({ rendered: ["items"] });
+    fez._stateRaw.id = 1;
+    fez._stateRaw.items = [];
+    const pending = [];
+    fez.task(
+      async ([id], { signal }) => {
+        const items = await new Promise((resolve) => pending.push({ id, resolve }));
+        if (signal.aborted) return;
+        fez.state.items = items;
+      },
+      () => [fez.state.id],
+    );
+    mount(fez);
+    await tick();
+    fez.state.id = 2;
+    fez.flush();
+    await tick();
+    expect(pending.map((p) => p.id)).toEqual([1, 2]);
+    expect(Object.keys(fez._stateRaw).sort()).toEqual(["id", "items"]);
+
+    pending[1].resolve(["fresh"]);
+    pending[0].resolve(["stale"]);
+    await tick();
+    expect(fez._stateRaw.items).toEqual(["fresh"]);
+  });
+
+  test("a keyless task's uncaught rejection is reported even when nothing renders it", async () => {
+    fez = make({ rendered: [] });
+    fez.task(() => Promise.reject(new Error("down")));
+    mount(fez);
+    await tick();
+    expect(errors.map((e) => e.kind)).toEqual(["task"]);
+    expect(errors[0].message).toContain("down");
   });
 
   test("creating a task after the first render schedules one render", () => {

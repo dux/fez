@@ -539,14 +539,24 @@ declare abstract class FezBase {
   tick(): Promise<void>;
 
   /**
-   * Async work tied to dependencies. Runs fn now and again whenever deps()
-   * changes (element-wise Object.is); the promise is assigned to
+   * Async work tied to dependencies. Runs fn (in a microtask, never inside a
+   * render) at creation and again whenever deps() changes (element-wise
+   * Object.is); the promise is assigned to
    * this.state[key] for `{#await state.key}`. A rerun and destroy abort the
    * previous signal. A rejection of a key the template did not read goes to
    * Fez.onError('task', ...).
    */
   task<A extends any[] = any[], T = any>(
     key: string,
+    fn: (args: A, ctx: { signal: AbortSignal }) => T | Promise<T>,
+    deps?: () => A,
+  ): FezTask<T>;
+  /**
+   * Keyless task: nothing lands in state, fn writes its own results and checks
+   * signal.aborted after each await (the latest run wins). An uncaught
+   * rejection of the current run goes to Fez.onError('task', ...).
+   */
+  task<A extends any[] = any[], T = any>(
     fn: (args: A, ctx: { signal: AbortSignal }) => T | Promise<T>,
     deps?: () => A,
   ): FezTask<T>;

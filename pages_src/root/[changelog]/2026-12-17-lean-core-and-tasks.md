@@ -35,6 +35,7 @@ init() {
 `this.task(key, fn, deps)` puts the promise in `this.state[key]` for `{#await}`.
 It runs again when `deps()` changes, and its reads are tracked like template reads.
 A rerun aborts the previous request through its `AbortSignal`, destroy aborts the current one, and a superseded result never lands.
+Without a key, `this.task(fn, deps)` leaves state to `fn`, which checks `signal.aborted` after each `await`: the latest run wins and a reload keeps the current DOM, the shape for data a component edits after loading.
 
 Breaking changes:
 

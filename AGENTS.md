@@ -323,8 +323,8 @@ Rules for wiring components into an app; the component rules are above.
 
 1. Mount order is `init`, first render, `onMount`, then `onRefresh(props, changed)` with every prop in `changed`.
 2. A parent re-render hands a preserved child its new props: it re-renders when a value changed, then `onRefresh(props, changed)` fires with only the props whose value differs (`{}` when none did).
-   There is no `onPropsChange`: load prop-driven data in `onRefresh` alone, `if ('container' in changed) this.load()`, never in `onMount` too and never by tracking the last value in state.
-3. Data that depends on props loads in `onRefresh` (rule 2), or with `this.task()` when it is async data for `{#await}` ("Async tasks: this.task()"); everything else loads in `onMount`.
+   There is no `onPropsChange`: react to prop changes in `onRefresh` alone, never in `onMount` too and never by tracking the last value in state.
+3. Async data that depends on props or state loads with a keyless `this.task(fn, deps)` created at the end of `init()` ("Async tasks: this.task()"): it reruns when `deps()` changes and a superseded response never lands, which an `onRefresh` + `this.load()` pair does not guarantee. Everything else loads in `onMount`.
    Set `state.loading = true` only in `init()`: reloads then keep the current DOM and morph to the new data instead of flashing a spinner.
 4. Renders are batched per animation frame (a timer while the tab is hidden); the DOM does not change synchronously after a state write.
    `await this.tick()` resolves once the pending render reached the DOM.
@@ -790,11 +790,30 @@ class {
 `this.task(key, fn, deps)` runs async work tied to dependencies and assigns the promise to `this.state[key]` for `{#await}`.
 `fn(args, { signal })` gets the array `deps()` returned and an `AbortSignal`; a sync return or throw also becomes a promise.
 It runs once at creation, then again whenever `deps()` returns an array that differs element-wise (`Object.is`, length included).
+`fn` starts in a microtask, never inside a render: its writes schedule renders like any other write, and its reads are not template reads (only `deps()` reads are). A run superseded before it started never calls `fn`.
 `deps` is optional (no deps: runs once) and is evaluated inside the render pass, so a `this.props.x` / `this.state.x` / globalState read there is tracked like a template read.
 A rerun aborts the previous signal first (unless that run already settled), and destroy aborts the current one.
 A superseded or aborted run is never reported.
 A rejection of a key the template does not read goes to `Fez.onError('task', ...)`; a rendered key is handled by `{#await}` (`{:catch}`).
 It returns `{ run(), abort() }`: `run()` reruns now with fresh deps and returns the new promise, `abort()` aborts the current signal.
+A second `task()` with the same key replaces the first.
+
+Without a key, `this.task(fn, deps)` writes nothing to state: `fn` writes its own results and checks `signal.aborted` after each `await`, so the latest run wins and a reload keeps the current DOM (no `{#await}` pending flash).
+Use it for data that is edited or derived after it loads; keep the runner in state to reload after an edit (`await this.state.loader.run()`).
+An uncaught rejection of the current run goes to `Fez.onError('task', ...)`.
+
+```javascript
+init() {
+  this.state.loading = true
+  this.state.domains = []
+  this.state.loader = this.task(async ([container], { signal }) => {
+    const list = await api('domain/list', { container })
+    if (signal.aborted) return
+    this.state.domains = list.items
+    this.state.loading = false
+  }, () => [this.props.container])
+}
+```
 
 ```javascript
 class {
@@ -1967,6 +1986,7 @@ this.observeResize(el, (rect, el) => {}); // Now + on every resize of el, thrott
 await this.tick(); // After the pending render reached the DOM
 this.context('key', value); this.context('key'); // Provide / read context up the tree
 this.task('user', ([id], { signal }) => load(id, signal), () => [this.props.id]); // async state tied to deps, aborted on change/destroy, for {#await state.user}
+this.task(async ([id], { signal }) => { const u = await load(id); if (!signal.aborted) this.state.user = u }, () => [this.props.id]); // keyless: fn writes state, latest run wins
 this.state.editor = editor; // never rendered, so never re-renders
 this.formData(); // { name: value } of the closest or contained form ({} when none; a repeated name keeps its last value, files are File objects)
 this.childNodes(); // the element children the tag had before mount (the slot content), as an array

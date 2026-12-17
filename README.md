@@ -930,10 +930,34 @@ class {
 ```
 
 - `fn(args, { signal })` runs at creation, then whenever `deps()` returns an array that differs element-wise (`Object.is`); without `deps` it runs once.
+- `fn` starts in a microtask, never inside a render, so its state writes render like any other write; the promise is in state right away.
 - `deps()` is evaluated in the render pass, so its `this.props.x` / `this.state.x` / `globalState` reads are tracked like template reads: a write to a key read only there still reruns the task.
 - A rerun aborts the previous run's signal (unless it already settled), and destroy aborts the current one; a superseded or aborted run never lands and is never reported.
 - A rejection is shown by `{:catch}`; when the template does not read the key it goes to `Fez.onError('task', ...)`.
 - It returns `{ run(), abort() }`: `run()` reruns now and returns the new promise, `abort()` aborts the current run. A second `task()` with the same key replaces the first.
+
+Without a key, `this.task(fn, deps)` writes nothing to state; `fn` writes its own results and checks `signal.aborted` after each `await`, so the latest run wins and a reload keeps the current DOM instead of showing a pending state.
+Use it for data the component edits or derives after loading, and keep the runner to reload after an edit:
+
+```js
+init() {
+  this.state.loading = true
+  this.state.domains = []
+  this.state.loader = this.task(async ([container], { signal }) => {
+    const list = await api('domain/list', { container })
+    if (signal.aborted) return
+    this.state.domains = list.items
+    this.state.loading = false
+  }, () => [this.props.container])
+}
+
+async add(name) {
+  await api('domain/create', { container: this.props.container, name })
+  await this.state.loader.run()
+}
+```
+
+An uncaught rejection of the current run goes to `Fez.onError('task', ...)`.
 
 ### Arrow Function Event Handlers
 
