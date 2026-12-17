@@ -1,4 +1,4 @@
-// v: 4.2.6 | AGENTS: https://raw.githubusercontent.com/dux/fez/refs/heads/main/AGENTS.md
+// v: 4.3.5 | AGENTS: https://raw.githubusercontent.com/dux/fez/refs/heads/main/AGENTS.md
 var __defProp = Object.defineProperty;
 var __getOwnPropNames = Object.getOwnPropertyNames;
 var __esm = (fn, res) => function __init() {
@@ -8,483 +8,6 @@ var __export = (target, all) => {
   for (var name in all)
     __defProp(target, name, { get: all[name], enumerable: true });
 };
-
-// src/fez/lib/template-compiler-lib.js
-function mapIdentifiers(code, fn) {
-  let out = "";
-  let i = 0;
-  while (i < code.length) {
-    const ch = code[i];
-    if (ch === '"' || ch === "'" || ch === "`") {
-      let j = i + 1;
-      while (j < code.length && code[j] !== ch) {
-        j += code[j] === "\\" ? 2 : 1;
-      }
-      out += code.slice(i, j + 1);
-      i = j + 1;
-    } else if (/[0-9]/.test(ch)) {
-      let j = i + 1;
-      while (j < code.length && /[\w.]/.test(code[j])) {
-        j++;
-      }
-      out += code.slice(i, j);
-      i = j;
-    } else if (/[A-Za-z_$]/.test(ch)) {
-      let j = i + 1;
-      while (j < code.length && /[\w$]/.test(code[j])) {
-        j++;
-      }
-      const name = code.slice(i, j);
-      const before = out.trimEnd();
-      const prev = before[before.length - 1];
-      const next = code.slice(j).trimStart()[0];
-      const isProperty = prev === "." && before[before.length - 2] !== ".";
-      const isKey = next === ":" && (prev === "{" || prev === ",");
-      out += isProperty || isKey ? name : fn(name, next);
-      i = j;
-    } else {
-      out += ch;
-      i++;
-    }
-  }
-  return out;
-}
-function prefixComponentNames(body, keep = []) {
-  return mapIdentifiers(body, (name, next) => {
-    if (keep.includes(name)) {
-      return name;
-    }
-    if (COMPONENT_NAMES.has(name) || next === "(" && !JS_GLOBALS.has(name) && !JS_KEYWORDS.has(name)) {
-      return `fez.${name}`;
-    }
-    return name;
-  });
-}
-function parseLoopBinding(binding) {
-  const isDestructured = binding.startsWith("[");
-  if (isDestructured) {
-    const match = binding.match(/^\[([^\]]+)\](?:\s*,\s*(\w+))?$/);
-    if (match) {
-      return {
-        params: match[1].split(",").map((s) => s.trim()),
-        indexParam: match[2] || null,
-        isDestructured: true
-      };
-    }
-  }
-  const parts = binding.split(",").map((s) => s.trim());
-  if (parts.length === 2) {
-    return { params: parts, indexParam: null, isDestructured: true };
-  }
-  return { params: parts, indexParam: null, isDestructured: false };
-}
-function getLoopVarNames(binding, implicitIndex = true) {
-  const parsed = parseLoopBinding(binding);
-  const names = [...parsed.params];
-  if (parsed.indexParam) {
-    names.push(parsed.indexParam);
-  }
-  if (implicitIndex && !names.includes("i") && (parsed.params.length === 1 || parsed.isDestructured)) {
-    names.push("i");
-  }
-  return names;
-}
-function getLoopItemVars(binding, objectPairs = false) {
-  const parsed = parseLoopBinding(binding);
-  if (parsed.isDestructured && parsed.params.length === 2) {
-    return objectPairs ? [parsed.params[0], parsed.params[1]] : [parsed.params[0]];
-  }
-  if (parsed.isDestructured) {
-    return parsed.params;
-  }
-  if (parsed.params.length >= 3) {
-    return parsed.params.slice(0, -1);
-  }
-  if (parsed.params.length === 2) {
-    return [parsed.params[0]];
-  }
-  return parsed.params;
-}
-function buildCollectionExpr(collection, binding) {
-  const parsed = parseLoopBinding(binding);
-  if (parsed.isDestructured && parsed.params.length === 2) {
-    return `Fez.util.toPairs(${collection})`;
-  }
-  if (parsed.isDestructured || parsed.params.length >= 3) {
-    return `((_c)=>Array.isArray(_c)?_c:(_c&&typeof _c==="object")?Object.entries(_c):[])(${collection})`;
-  }
-  return `(${collection}||[])`;
-}
-function buildLoopParams(binding, depth = 0, outerVars = []) {
-  const parsed = parseLoopBinding(binding);
-  let head;
-  let index2;
-  if (parsed.isDestructured) {
-    head = "[" + parsed.params.join(", ") + "]";
-    index2 = parsed.indexParam || (parsed.params.includes("i") || outerVars.includes("i") ? null : "i");
-  } else if (parsed.params.length >= 3) {
-    const params = [...parsed.params];
-    index2 = params.pop();
-    head = "[" + params.join(", ") + "]";
-  } else {
-    head = parsed.params[0];
-    index2 = head === "i" ? "_i" : "i";
-  }
-  const hidden = `_fezI${depth}`;
-  return {
-    params: `${head}, ${hidden}, _fezA${depth}` + (index2 ? `, ${index2} = ${hidden}` : ""),
-    implicitIndex: index2 === "i"
-  };
-}
-function isArrowFunction(expr) {
-  return /^\s*(?:async\s+)?(\([^)]*\)|[a-zA-Z_$][a-zA-Z0-9_$]*)\s*=>/.test(expr);
-}
-function transformArrowToHandler(expr, loopVars = [], loopItemVars = [], maybeItemVars = []) {
-  expr = expr.replace(/^\s*async\s+/, "");
-  const arrowMatch = expr.match(/^\s*(?:\([^)]*\)|[a-zA-Z_$][a-zA-Z0-9_$]*)\s*=>\s*(.+)$/s);
-  if (!arrowMatch) {
-    return expr;
-  }
-  let body = arrowMatch[1].trim();
-  const paramMatch = expr.match(/^\s*\(?\s*([a-zA-Z_$][a-zA-Z0-9_$]*)?\s*(?:,\s*[^)]+)?\)?\s*=>/);
-  const eventParam = paramMatch?.[1];
-  if (eventParam && eventParam !== "event") {
-    body = mapIdentifiers(body, (name) => name === eventParam ? "event" : name);
-  }
-  const used = /* @__PURE__ */ new Set();
-  mapIdentifiers(body, (name) => {
-    used.add(name);
-    return name;
-  });
-  const usedItemVars = loopItemVars.filter((name) => used.has(name));
-  body = prefixComponentNames(body, loopVars);
-  const slot = `'Fez(' + UID + ').fezGlobals.handler(' + fez.fezGlobals.setHandler((event) => ${body}) + ')(event)'`;
-  if (usedItemVars.length > 0) {
-    return `\${${slot}}`;
-  }
-  const interpolated = mapIdentifiers(
-    body,
-    (name) => loopVars.includes(name) ? `\${${name}}` : name
-  );
-  const usedMaybe = maybeItemVars.filter((name) => used.has(name));
-  if (!usedMaybe.length) {
-    return interpolated;
-  }
-  const isObject = usedMaybe.map((name) => `(typeof ${name} === 'object' && ${name} !== null)`).join(" || ");
-  return `\${${isObject} ? ${slot} : \`${interpolated.replace(/`/g, "\\`")}\`}`;
-}
-function extractBracedExpression(text, startIndex) {
-  let depth = 0;
-  let i = startIndex;
-  while (i < text.length) {
-    const char = text[i];
-    if (char === "{") {
-      depth++;
-    } else if (char === "}") {
-      depth--;
-      if (depth === 0) {
-        return { expression: text.slice(startIndex + 1, i), endIndex: i };
-      }
-    } else if (char === '"' || char === "'" || char === "`") {
-      const quote = char;
-      i++;
-      while (i < text.length && text[i] !== quote) {
-        if (text[i] === "\\") {
-          i++;
-        }
-        i++;
-      }
-    }
-    i++;
-  }
-  throw new Error(`Unmatched brace at ${startIndex}`);
-}
-function scanTagEnd(text, pos) {
-  let j = pos;
-  while (j < text.length) {
-    const ch = text[j];
-    if (ch === '"' || ch === "'") {
-      const close = text.indexOf(ch, j + 1);
-      if (close < 0) {
-        return -1;
-      }
-      j = close + 1;
-    } else if (ch === "{") {
-      try {
-        j = extractBracedExpression(text, j).endIndex + 1;
-      } catch {
-        j++;
-      }
-    } else if (ch === ">") {
-      return j;
-    } else {
-      j++;
-    }
-  }
-  return -1;
-}
-function scanAttributes(tag) {
-  const attrs = [];
-  let j = tag.search(/[\s/>]/);
-  while (j >= 0 && j < tag.length) {
-    const start = j;
-    while (/\s/.test(tag[j] || "")) {
-      j++;
-    }
-    if (j >= tag.length || tag[j] === ">" || tag[j] === "/" && tag[j + 1] === ">") {
-      break;
-    }
-    const nameStart = j;
-    while (j < tag.length && !/[\s=>]/.test(tag[j]) && !(tag[j] === "/" && tag[j + 1] === ">")) {
-      j++;
-    }
-    const attr = { name: tag.slice(nameStart, j), value: "", quote: "", start };
-    if (j === nameStart) {
-      j++;
-      continue;
-    }
-    if (tag[j] === "=") {
-      j++;
-      const q = tag[j];
-      if (q === '"' || q === "'") {
-        const close = tag.indexOf(q, j + 1);
-        attr.value = tag.slice(j + 1, close);
-        attr.quote = q;
-        j = close + 1;
-      } else if (q === "{") {
-        const { expression, endIndex } = extractBracedExpression(tag, j);
-        attr.value = expression;
-        attr.quote = "{";
-        j = endIndex + 1;
-      } else {
-        const valueStart = j;
-        while (j < tag.length && !/[\s>]/.test(tag[j])) {
-          j++;
-        }
-        attr.value = tag.slice(valueStart, j);
-      }
-    }
-    attr.end = j;
-    attrs.push(attr);
-  }
-  return attrs;
-}
-function mapTags(text, fn) {
-  let out = "";
-  let pos = 0;
-  while (pos < text.length) {
-    const ch = text[pos];
-    if (ch === "\\" && text[pos + 1] === "{") {
-      out += "\\{";
-      pos += 2;
-    } else if (ch === "{") {
-      let end;
-      try {
-        end = extractBracedExpression(text, pos).endIndex;
-      } catch {
-        end = pos;
-      }
-      out += text.slice(pos, end + 1);
-      pos = end + 1;
-    } else if (ch === "<" && /[a-zA-Z]/.test(text[pos + 1] || "")) {
-      const end = scanTagEnd(text, pos + 1);
-      if (end < 0) {
-        out += text.slice(pos);
-        break;
-      }
-      out += fn(text.slice(pos, end + 1));
-      pos = end + 1;
-    } else {
-      out += ch;
-      pos++;
-    }
-  }
-  return out;
-}
-function decodeExpressionEntities(text) {
-  const raw = [];
-  const keep = (block) => {
-    raw.push(block);
-    return `\0${raw.length - 1}\0`;
-  };
-  const masked = text.replace(RAW_TEXT_RE, keep).replace(
-    DIRECTIVE_ATTR_RE,
-    (_, head, quote, value) => keep(
-      head + quote + value.replace(
-        /&(?:lt|gt|amp|quot|#39);/g,
-        (e) => ENTITIES[e] === quote ? e : ENTITIES[e]
-      ) + quote
-    )
-  );
-  let out = "";
-  let pos = 0;
-  while (pos < masked.length) {
-    if (masked[pos] !== "{") {
-      out += masked[pos++];
-      continue;
-    }
-    let end;
-    try {
-      end = extractBracedExpression(masked, pos).endIndex;
-    } catch {
-      out += masked[pos++];
-      continue;
-    }
-    out += masked.slice(pos, end + 1).replace(/&(?:lt|gt|amp|quot|#39);/g, (e) => ENTITIES[e]);
-    pos = end + 1;
-  }
-  return out.replace(/\u0000(\d+)\u0000/g, (_, index2) => raw[index2]);
-}
-function getAttributeContext(text, pos) {
-  let j = pos - 1;
-  while (j >= 0 && (text[j] === "{" || text[j] === " " || text[j] === "	")) {
-    j--;
-  }
-  if (j >= 0 && text[j] === "=") {
-    j--;
-    while (j >= 0 && (text[j] === " " || text[j] === "	")) {
-      j--;
-    }
-    const attrEnd = j + 1;
-    while (j >= 0 && /[a-zA-Z0-9_:-]/.test(text[j])) {
-      j--;
-    }
-    const attrName = text.slice(j + 1, attrEnd);
-    if (attrName && /^[a-zA-Z]/.test(attrName) && (j < 0 || /\s/.test(text[j])) && !quotedAttrContext(text, j)) {
-      return attrName.toLowerCase();
-    }
-  }
-  return null;
-}
-function quotedAttrContext(text, pos) {
-  const tagStart = text.lastIndexOf("<", pos);
-  if (tagStart < 0) {
-    return null;
-  }
-  let quote = null;
-  let name = null;
-  let k = tagStart;
-  while (k < pos) {
-    const ch = text[k];
-    if (quote) {
-      if (ch === quote) {
-        quote = null;
-      }
-    } else if (ch === '"' || ch === "'") {
-      quote = ch;
-      name = text.slice(tagStart, k).match(/([^\s=]+)\s*=\s*$/)?.[1] || "";
-    } else if (ch === "{") {
-      try {
-        k = extractBracedExpression(text, k).endIndex;
-      } catch {
-      }
-    } else if (ch === ">") {
-      return null;
-    }
-    k++;
-  }
-  return quote ? { name } : null;
-}
-function getEventAttributeContext(text, pos) {
-  const attr = getAttributeContext(text, pos);
-  if (attr && /^on[a-z]+$/.test(attr)) {
-    return attr;
-  }
-  return null;
-}
-function stripNodeWhitespace(text) {
-  const kept = [...text.matchAll(PRESERVE_WHITESPACE_RE)].map((m) => [
-    m.index,
-    m.index + m[0].length
-  ]);
-  return text.replace(NODE_GAP_RE, (gap, lead, offset) => {
-    const start = offset + lead.length;
-    return kept.some(([from, to]) => start >= from && start < to) ? gap : lead;
-  });
-}
-var JS_GLOBALS, JS_KEYWORDS, COMPONENT_NAMES, ENTITIES, RAW_TEXT_RE, DIRECTIVE_ATTR_RE, PRESERVE_WHITESPACE_RE, NODE_GAP_RE;
-var init_template_compiler_lib = __esm({
-  "src/fez/lib/template-compiler-lib.js"() {
-    JS_GLOBALS = /* @__PURE__ */ new Set([
-      "console",
-      "window",
-      "document",
-      "globalThis",
-      "Math",
-      "JSON",
-      "Date",
-      "Array",
-      "Object",
-      "String",
-      "Number",
-      "Boolean",
-      "RegExp",
-      "Error",
-      "TypeError",
-      "RangeError",
-      "Promise",
-      "Map",
-      "Set",
-      "WeakMap",
-      "WeakSet",
-      "Symbol",
-      "Intl",
-      "URL",
-      "URLSearchParams",
-      "FormData",
-      "Blob",
-      "CustomEvent",
-      "localStorage",
-      "parseInt",
-      "parseFloat",
-      "isNaN",
-      "isFinite",
-      "encodeURIComponent",
-      "decodeURIComponent",
-      "encodeURI",
-      "decodeURI",
-      "structuredClone",
-      "queueMicrotask",
-      "requestAnimationFrame",
-      "cancelAnimationFrame",
-      "setTimeout",
-      "setInterval",
-      "clearTimeout",
-      "clearInterval",
-      "alert",
-      "confirm",
-      "prompt",
-      "fetch",
-      "event",
-      "Fez",
-      "fez"
-    ]);
-    JS_KEYWORDS = /* @__PURE__ */ new Set([
-      "if",
-      "for",
-      "while",
-      "switch",
-      "catch",
-      "return",
-      "typeof",
-      "function",
-      "new",
-      "delete",
-      "void",
-      "do",
-      "else",
-      "in",
-      "of",
-      "instanceof"
-    ]);
-    COMPONENT_NAMES = /* @__PURE__ */ new Set(["state", "props", "globalState"]);
-    ENTITIES = { "&lt;": "<", "&gt;": ">", "&amp;": "&", "&quot;": '"', "&#39;": "'" };
-    RAW_TEXT_RE = /<(script|style)\b[\s\S]*?<\/\1\s*>/gi;
-    DIRECTIVE_ATTR_RE = /(\s(?::|class:|style:)[\w-]+=)(["'])([\s\S]*?)\2/g;
-    PRESERVE_WHITESPACE_RE = /<(pre|textarea)\b[\s\S]*?<\/\1\s*>/gi;
-    NODE_GAP_RE = /(>|\{(?:[#:/]|@const\s)[^{}]*\})\s+(?=<|\{(?:[#:/]|@const\s))/g;
-  }
-});
 
 // src/fez/lib/evaluate.js
 function evaluate(what, ...args) {
@@ -503,7 +26,7 @@ function request(url, opts) {
     return send(o);
   }
   const key = `${o.url}\0${o.data == null ? "" : queryString(o.data)}`;
-  const hit = cache2.get(key);
+  const hit = cache.get(key);
   if (hit && hit.expires > Date.now()) {
     const promise = Promise.resolve(hit.res);
     promise.abort = () => {
@@ -518,20 +41,20 @@ function request(url, opts) {
     req.then((res) => {
       inflight.delete(key);
       if (res.ok) {
-        if (cache2.size >= CACHE_MAX) {
-          cache2.delete(cache2.keys().next().value);
+        if (cache.size >= CACHE_MAX) {
+          cache.delete(cache.keys().next().value);
         }
-        cache2.set(key, { res, expires: Date.now() + o.cache * 1e3 });
+        cache.set(key, { res, expires: Date.now() + o.cache * 1e3 });
       }
     });
   }
   return req;
 }
-var CACHE_MAX, cache2, inflight, isBlob, isRaw, pairs, param, queryString, encodeBody, sameOrigin, parseHeaders, progress, send, loadText;
+var CACHE_MAX, cache, inflight, isBlob, isRaw, pairs, param, queryString, encodeBody, sameOrigin, parseHeaders, progress, send, loadText;
 var init_request = __esm({
   "src/fez/lib/request.js"() {
     CACHE_MAX = 100;
-    cache2 = /* @__PURE__ */ new Map();
+    cache = /* @__PURE__ */ new Map();
     inflight = /* @__PURE__ */ new Map();
     isBlob = (v) => typeof Blob !== "undefined" && v instanceof Blob;
     isRaw = (v) => typeof v === "string" || isBlob(v) || v instanceof ArrayBuffer || typeof FormData !== "undefined" && v instanceof FormData || typeof URLSearchParams !== "undefined" && v instanceof URLSearchParams;
@@ -694,7 +217,7 @@ var init_request = __esm({
     };
     request.headers = {};
     request.clearCache = () => {
-      cache2.clear();
+      cache.clear();
       inflight.clear();
     };
     request.param = param;
@@ -716,7 +239,6 @@ __export(defaults_exports, {
 var loadDefaults;
 var init_defaults = __esm({
   "src/fez/defaults.js"() {
-    init_template_compiler_lib();
     init_evaluate();
     init_request();
     loadDefaults = () => {
@@ -781,855 +303,6 @@ var init_defaults = __esm({
             if (!test()) {
               this.root.remove();
             }
-          }
-        }
-      );
-      Fez(
-        "fez-inline",
-        class {
-          // renders inline so it can sit inside running text
-          NAME = "span";
-          init(props) {
-            const source = document.createElement("template");
-            source.innerHTML = this.root._fezSignature || "";
-            const template = decodeExpressionEntities(
-              (source.content.firstElementChild?.innerHTML || "").trim()
-            );
-            this.root.innerHTML = "";
-            this._fezSlotNodes = this._fezChildNodes = void 0;
-            if (template) {
-              this.fezHtmlFunc = Fez._.createTemplate(template, {
-                name: "fez-inline"
-              });
-            }
-            if (props.state) {
-              Object.assign(this.state, props.state);
-            }
-          }
-        }
-      );
-      Fez(
-        "fez-demo-nav",
-        class {
-          PROPS = {
-            for: { type: String, default: "" },
-            offset: { type: Number, default: 16 }
-          };
-          init() {
-            this.state.items = [];
-            this.state.activeIndex = -1;
-            this.state.markerTop = 0;
-            this.state.markerHeight = 0;
-            this.state.open = false;
-            this.state.filter = "";
-            this.state.visible = [];
-          }
-          // list rendered by the panel - keeps the original index so data-index,
-          // the marker and activeIndex stay valid while filtered
-          beforeRender() {
-            const query = String(this.state.filter || "").trim().toLowerCase();
-            this.state.visible = (this.state.items || []).map((name, index2) => ({ name, index: index2 })).filter((item) => !query || item.name.toLowerCase().includes(query));
-          }
-          onMount() {
-            this.loadComponents();
-            this.on("scroll", this.updateActive, { throttle: 50 });
-            this.on("resize", this.updateMarker, { throttle: 100 });
-            this.on("hashchange", this.syncToHash);
-            this.on(this.root, "click", this.handleClick);
-            this.on(document, "click", this.closeOnOutsideClick);
-            if (this.props.for) {
-              if (this.props.for === this.globalState.demoSelected) {
-                this.whenSectionsReady(() => this.reveal());
-              }
-            } else if (Fez.state.get("demoNavReveal")) {
-              Fez.state.set("demoNavReveal", false);
-              this.reveal();
-            }
-          }
-          // marker tracks the active link, so re-measure after every render
-          afterRender() {
-            this.setTimeout(() => this.updateMarker(), 0);
-          }
-          // components keep registering while the demo list loads - wait until the
-          // count is stable between two polls before trusting it
-          loadComponents(lastCount = -1) {
-            const names = Fez.index.withDemo().sort();
-            if (!names.length || names.length !== lastCount) {
-              this.setTimeout(() => this.loadComponents(names.length), 200);
-              return;
-            }
-            this.state.items = names;
-            this.setTimeout(() => this.syncToHash() || this.updateActive(), 0);
-          }
-          // sections render async, one fetch per component - poll until every demo
-          // component has its anchor on the page (or give up after ~3s)
-          whenSectionsReady(callback, tries = 0) {
-            const names = Fez.index.withDemo();
-            const ready = names.length && names.every((name) => document.getElementById(this.sectionId(name)));
-            if (ready || tries > 30) {
-              this.setTimeout(callback, 0);
-            } else {
-              this.setTimeout(() => this.whenSectionsReady(callback, tries + 1), 100);
-            }
-          }
-          sectionId(name) {
-            return `fez-demo-${String(name).replace(/[^a-z0-9_-]/gi, "-")}`;
-          }
-          toggle() {
-            this.state.open = !this.state.open;
-            this.state.filter = "";
-            if (this.state.open) {
-              this.setTimeout(() => this.updateMarker(), 0);
-            }
-          }
-          closeOnOutsideClick(event) {
-            if (this.state.open && !this.root.contains(event.target)) {
-              this.state.open = false;
-            }
-          }
-          onFilter(value) {
-            this.state.filter = value;
-            this.setTimeout(() => this.updateMarker(), 0);
-          }
-          onFilterKey(event) {
-            if (event.key === "Escape") {
-              event.preventDefault();
-              if (this.state.filter) {
-                this.clearFilter();
-              } else {
-                this.state.open = false;
-              }
-              return;
-            }
-            if (event.key === "Enter") {
-              event.preventDefault();
-              const first = this.state.visible[0];
-              if (first) {
-                this.select(first.name);
-              }
-            }
-          }
-          clearFilter() {
-            this.state.filter = "";
-            const input = this.find(".fez-demo-nav-filter");
-            if (input) {
-              input.value = "";
-              input.focus();
-            }
-            this.setTimeout(() => this.updateMarker(), 0);
-          }
-          syncToHash() {
-            const id = window.location.hash.slice(1);
-            const name = id && this.state.items.find((item) => this.sectionId(item) === id);
-            if (name) {
-              if (this.globalState.demoSelected !== name) {
-                this.globalState.demoSelected = name;
-              }
-              return true;
-            }
-            if (!id && this.globalState.demoSelected) {
-              this.globalState.demoSelected = "";
-            }
-            return false;
-          }
-          handleClick(event) {
-            const link = event.target?.closest?.(".fez-demo-nav-link");
-            if (!link) {
-              return;
-            }
-            event.preventDefault();
-            const index2 = Number(link.dataset.index);
-            if (Number.isFinite(index2) && this.state.items[index2]) {
-              this.select(this.state.items[index2]);
-            }
-          }
-          select(name) {
-            this.state.open = false;
-            this.state.filter = "";
-            if (window.history?.replaceState) {
-              window.history.replaceState(null, "", `#${this.sectionId(name)}`);
-            }
-            if (this.globalState.demoSelected === name) {
-              this.revealSection(name);
-            } else {
-              this.globalState.demoSelected = name;
-            }
-          }
-          clearSelection(event) {
-            event?.preventDefault?.();
-            event?.stopPropagation?.();
-            this.state.open = false;
-            if (window.history?.replaceState) {
-              window.history.replaceState(null, "", window.location.pathname + window.location.search);
-            }
-            Fez.state.set("demoNavReveal", true);
-            this.globalState.demoSelected = "";
-          }
-          scrollTo(node) {
-            if (!node?.getBoundingClientRect) {
-              return;
-            }
-            const top = node.getBoundingClientRect().top + window.scrollY - this.props.offset;
-            window.scrollTo({ top: Math.max(top, 0), behavior: "auto" });
-          }
-          reveal() {
-            this.scrollTo(this.root);
-          }
-          revealSection(name) {
-            const picker = document.querySelector(`.fez-demo-nav-box[data-for="${name}"]`);
-            this.scrollTo(picker || document.getElementById(this.sectionId(name)));
-          }
-          updateActive() {
-            const items = this.state.items;
-            if (!items.length) {
-              return;
-            }
-            if (!this.globalState.demoSelected && !window.location.hash && window.scrollY < 20) {
-              this.state.activeIndex = -1;
-              this.updateMarker(-1);
-              return;
-            }
-            const viewportHeight = window.innerHeight || document.documentElement?.clientHeight || 800;
-            const focusLine = Math.min(viewportHeight * 0.35, 260);
-            let nextIndex = this.state.activeIndex;
-            items.forEach((name, index2) => {
-              const section = document.getElementById(this.sectionId(name));
-              if (!section?.getBoundingClientRect) {
-                return;
-              }
-              if (section.getBoundingClientRect().top <= focusLine) {
-                nextIndex = index2;
-              }
-            });
-            if (this.state.activeIndex !== nextIndex) {
-              this.state.activeIndex = nextIndex;
-            }
-            this.updateMarker(nextIndex);
-          }
-          updateMarker(index2 = this.state.activeIndex) {
-            if (index2 < 0) {
-              if (this.state.markerTop !== 0) {
-                this.state.markerTop = 0;
-              }
-              if (this.state.markerHeight !== 0) {
-                this.state.markerHeight = 0;
-              }
-              return;
-            }
-            const list = this.find(".fez-demo-nav-list");
-            if (!list?.getBoundingClientRect) {
-              return;
-            }
-            const activeLink = this.find(`[data-index="${index2}"]`);
-            if (!activeLink?.getBoundingClientRect) {
-              if (this.state.markerHeight !== 0) {
-                this.state.markerHeight = 0;
-              }
-              return;
-            }
-            const listRect = list.getBoundingClientRect();
-            const activeRect = activeLink.getBoundingClientRect();
-            const markerTop = Math.round(activeRect.top - listRect.top);
-            const markerHeight = Math.round(activeRect.height);
-            if (this.state.markerTop !== markerTop) {
-              this.state.markerTop = markerTop;
-            }
-            if (this.state.markerHeight !== markerHeight) {
-              this.state.markerHeight = markerHeight;
-            }
-          }
-          CSS() {
-            return `.fez-demo-nav-box {
-    position: relative;
-    z-index: 20;
-    box-sizing: border-box;
-    width: min(420px, 100%);
-    margin: 0 auto;
-    text-align: left;
-  }
-
-  .fez-demo-nav-control {
-    display: flex;
-    align-items: center;
-    width: 100%;
-    min-height: 46px;
-    margin: 0 auto;
-    border: 1px solid #dedede;
-    border-radius: 999px;
-    background: #fff;
-    color: #20242c;
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
-  }
-
-  .fez-demo-nav-toggle {
-    display: flex;
-    align-items: center;
-    justify-content: flex-start;
-    flex: 1 1 auto;
-    gap: 10px;
-    min-width: 0;
-    min-height: 44px;
-    padding: 6px 10px 6px 7px;
-    border: 0;
-    border-radius: 999px;
-    background: transparent;
-    color: #20242c;
-    font: inherit;
-    line-height: 1;
-    cursor: pointer;
-  }
-
-  .fez-demo-nav-icon {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    flex: 0 0 auto;
-    width: 32px;
-    height: 32px;
-    border-radius: 999px;
-    background: #20242c;
-    color: #fff;
-    font-size: 15px;
-    font-weight: 800;
-  }
-
-  .fez-demo-nav-current {
-    flex: 1 1 auto;
-    min-width: 0;
-    overflow: hidden;
-    color: #242424;
-    font-size: 15px;
-    font-weight: 650;
-    line-height: 1.2;
-    text-align: left;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .fez-demo-nav-current.placeholder {
-    color: #9a9a9a;
-    font-weight: 500;
-  }
-
-  .fez-demo-nav-clear {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    flex: 0 0 auto;
-    width: 32px;
-    height: 32px;
-    margin-right: 7px;
-    border: 0;
-    border-radius: 999px;
-    background: transparent;
-    color: #8a8a8a;
-    font: inherit;
-    font-size: 20px;
-    line-height: 1;
-    cursor: pointer;
-  }
-
-  .fez-demo-nav-clear:hover {
-    background: #f0f0f0;
-    color: #222;
-  }
-
-  .fez-demo-nav-panel {
-    position: absolute;
-    top: calc(100% + 8px);
-    left: 0;
-    right: 0;
-    box-sizing: border-box;
-    max-height: min(60vh, 520px);
-    overflow: auto;
-    padding: 14px 16px 14px 14px;
-    border: 1px solid #e3e3e3;
-    border-radius: 10px;
-    background: #fff;
-    box-shadow: 0 16px 42px rgba(0, 0, 0, 0.16);
-  }
-
-  .fez-demo-nav-filter-wrap {
-    position: sticky;
-    top: -14px;
-    z-index: 1;
-    display: flex;
-    align-items: center;
-    margin: -14px -16px 12px -14px;
-    padding: 14px 16px 10px 14px;
-    background: #fff;
-  }
-
-  .fez-demo-nav-filter {
-    box-sizing: border-box;
-    width: 100%;
-    padding: 9px 32px 9px 12px;
-    border: 1px solid #dedede;
-    border-radius: 8px;
-    background: #fff;
-    color: #20242c;
-    font: inherit;
-    font-size: 14px;
-    line-height: 1.2;
-    outline: none;
-  }
-
-  .fez-demo-nav-filter:focus {
-    border-color: #20242c;
-  }
-
-  .fez-demo-nav-filter-clear {
-    flex: 0 0 auto;
-    margin-left: -30px;
-    width: 22px;
-    height: 22px;
-    padding: 0;
-    border: 0;
-    border-radius: 999px;
-    background: transparent;
-    color: #8a8a8a;
-    font: inherit;
-    font-size: 15px;
-    line-height: 1;
-    cursor: pointer;
-  }
-
-  .fez-demo-nav-filter-clear:hover {
-    background: #f0f0f0;
-    color: #222;
-  }
-
-  .fez-demo-nav-empty {
-    padding: 9px 0 9px 28px;
-    color: #9a9a9a;
-    font-size: 15px;
-  }
-
-  .fez-demo-nav-list {
-    position: relative;
-    display: flex;
-    flex-direction: column;
-    gap: 0;
-    margin: 0;
-    padding: 0 0 0 3px;
-    border-left: 4px solid #e7e7e7;
-  }
-
-  .fez-demo-nav-marker {
-    position: absolute;
-    left: -4px;
-    top: 0;
-    width: 4px;
-    height: var(--marker-height, 40px);
-    background: #222;
-    transform: translateY(var(--marker-top, 0px));
-    transition: transform 180ms ease, height 180ms ease;
-  }
-
-  .fez-demo-nav-link {
-    display: block;
-    padding: 9px 0 9px 28px;
-    color: #8f8f8f;
-    font-size: 15px;
-    line-height: 1.35;
-    text-decoration: none;
-    overflow-wrap: anywhere;
-    transition: color 160ms ease, font-weight 160ms ease;
-  }
-
-  .fez-demo-nav-link:hover,
-  .fez-demo-nav-link.active {
-    color: #242424;
-  }
-
-  .fez-demo-nav-link.active {
-    font-weight: 650;
-  }`;
-          }
-          HTML() {
-            return `<nav class="fez-demo-nav-box {globalState.demoSelected ? 'is-selected' : ''}" data-for="{props.for}" aria-label="Demo components">
-        <div class="fez-demo-nav-control">
-          <button
-            class="fez-demo-nav-toggle"
-            aria-label="Components"
-            aria-expanded={state.open ? 'true' : 'false'}
-            onclick="fez.toggle()"
-          >
-            <span class="fez-demo-nav-icon" aria-hidden="true">F</span>
-            <span class="fez-demo-nav-current {globalState.demoSelected ? '' : 'placeholder'}">{globalState.demoSelected || 'quick select'}</span>
-          </button>
-          {#if globalState.demoSelected}
-            <button class="fez-demo-nav-clear" aria-label="Clear selection" onclick="fez.clearSelection(event)">X</button>
-          {/if}
-        </div>
-        {#if state.open}
-          <div class="fez-demo-nav-panel" fez:transition="fly, from=top, distance=8, duration=160">
-            <div class="fez-demo-nav-filter-wrap">
-              <input
-                class="fez-demo-nav-filter"
-                type="text"
-                placeholder="Filter components..."
-                aria-label="Filter components"
-                autocomplete="off"
-                spellcheck="false"
-                fez:use="el => el.focus()"
-                value={state.filter}
-                oninput="fez.onFilter(this.value)"
-                onkeydown="fez.onFilterKey(event)"
-              />
-              {#if state.filter}
-                <button class="fez-demo-nav-filter-clear" aria-label="Clear filter" onclick="fez.clearFilter()">X</button>
-              {/if}
-            </div>
-            <div
-              class="fez-demo-nav-list"
-              style="--marker-top: {state.markerTop}px; --marker-height: {state.markerHeight}px;"
-            >
-              <span class="fez-demo-nav-marker" aria-hidden="true"></span>
-              {#each state.visible as item}
-                <a
-                  class="fez-demo-nav-link {state.activeIndex === item.index ? 'active' : ''}"
-                  href="#{fez.sectionId(item.name)}"
-                  data-index={item.index}
-                  aria-current={state.activeIndex === item.index && state.activeIndex >= 0 ? 'page' : 'false'}
-                >{item.name}</a>
-              {/each}
-              {#if !state.visible.length}
-                <div class="fez-demo-nav-empty">No components match.</div>
-              {/if}
-            </div>
-          </div>
-        {/if}
-      </nav>`;
-          }
-        }
-      );
-      Fez(
-        "fez-demo",
-        class {
-          init(props) {
-            this.state.ready = false;
-            this.state.components = [];
-            this.state.undocumented = [];
-            this.state.filtered = false;
-            this.state.showAllUrl = "";
-            this.state.allComponentsUrl = "";
-            const urlParams = new URLSearchParams(window.location.search);
-            const name = props.name || urlParams.get("fez");
-            const allUrl = new URL(window.location.href);
-            allUrl.searchParams.delete("fez");
-            this.state.allComponentsUrl = allUrl.pathname + allUrl.search + allUrl.hash;
-            if (urlParams.get("fez")) {
-              this.state.showAllUrl = this.state.allComponentsUrl;
-              this.state.filtered = true;
-            }
-            const notFez = (n2) => !n2.startsWith("fez-");
-            let lastCount = 0;
-            let stableTicks = 0;
-            let nameTicks = 0;
-            const checkReady = () => {
-              if (name) {
-                if (Fez.index[name]?.demo) {
-                  this.state.components = [name];
-                  this.markReady();
-                } else if (++nameTicks > (Fez.index[name]?.class ? 20 : 50)) {
-                  this.state.components = [];
-                  this.markReady();
-                } else {
-                  this.setTimeout(checkReady, 100);
-                }
-              } else {
-                const all = Fez.index.names().filter(notFez);
-                if (all.length > 0 && all.length === lastCount) {
-                  stableTicks++;
-                } else {
-                  stableTicks = 0;
-                }
-                lastCount = all.length;
-                if (stableTicks >= 2) {
-                  this.state.components = Fez.index.withDemo().filter(notFez).sort();
-                  this.state.undocumented = all.filter((n2) => !Fez.index[n2]?.demo).sort();
-                  this.markReady();
-                } else {
-                  this.setTimeout(checkReady, 100);
-                }
-              }
-            };
-            checkReady();
-          }
-          markReady() {
-            this.state.ready = true;
-            this.setTimeout(() => {
-              const id = window.location.hash.slice(1);
-              const target = id && document.getElementById(id);
-              if (target) {
-                target.scrollIntoView({ block: "start" });
-              }
-            }, 50);
-          }
-          showHtml(name) {
-            const html = Fez.index[name]?.demo || "No demo HTML";
-            Fez.dev.dump("Demo HTML: " + name + "\n\n" + html);
-          }
-          showFez(name) {
-            Fez.dev.dump(
-              "Fez source: " + name + "\n\n" + (Fez.index[name]?.source || "Made via raw Fez API, source not available")
-            );
-          }
-          openSingle(name) {
-            const url = new URL(window.location.href);
-            url.searchParams.set("fez", name);
-            window.location.href = url.toString();
-          }
-          openCodePen(name) {
-            const demo = Fez.index[name]?.demo || "";
-            const code = Fez.index[name]?.source || "";
-            const body = [
-              '<link rel="stylesheet" href="//cdn.simplecss.org/simple.css" />\n<script src="//dux.github.io/fez/dist/fez.js"><\/script>',
-              `<!-- FEZ code start -->
-<xmp fez="${name}">
-${code}
-</xmp>
-<!-- FEZ code end -->`,
-              `<!-- HTML code start -->
-${demo}
-<!-- HTML code end -->`
-            ];
-            const data = {
-              title: "Fez component - " + name,
-              html: body.join("\n\n"),
-              css: "body { padding-top: 50px; }",
-              js: "",
-              editors: "100"
-            };
-            const form = document.createElement("form");
-            form.method = "POST";
-            form.action = "https://codepen.io/pen/define";
-            form.target = "_blank";
-            const input = document.createElement("input");
-            input.type = "hidden";
-            input.name = "data";
-            input.value = JSON.stringify(data);
-            form.appendChild(input);
-            document.body.appendChild(form);
-            form.submit();
-            document.body.removeChild(form);
-          }
-          renderDemo(el) {
-            const name = el.dataset.name;
-            Fez.index.apply(name, el);
-          }
-          renderInfo(el) {
-            const name = el.dataset.name;
-            const data = Fez.index.get(name);
-            if (data.info) {
-              el.innerHTML = data.info.innerHTML;
-            } else {
-              el.innerHTML = "<em>No info available</em>";
-            }
-          }
-          CSS() {
-            return `:fez {
-        display: block;
-        font-family: system-ui, -apple-system, sans-serif;
-        color: #1f2937;
-        padding: 0 22px 40px;
-        box-sizing: border-box;
-      }
-      .fez-demo-header {
-        display: flex;
-        align-items: center;
-        justify-content: flex-start;
-        padding: 24px 0 18px;
-        margin: 0 auto;
-        max-width: 980px;
-      }
-      .fez-demo-header.is-single {
-        max-width: 1560px;
-      }
-      .fez-demo-brand {
-        display: flex;
-        align-items: baseline;
-        gap: 12px;
-        min-width: 0;
-        text-decoration: none;
-        color: inherit;
-      }
-      .fez-demo-logo {
-        font-size: 22px;
-        font-weight: 750;
-        line-height: 1;
-      }
-      .fez-demo-subtitle {
-        color: #6b7280;
-        font-size: 14px;
-        line-height: 1.3;
-        white-space: nowrap;
-      }
-      .fez-demo-shell {
-        display: block;
-        max-width: 980px;
-        margin: 0 auto;
-      }
-      /* single component view has the whole page to itself, let it breathe */
-      .fez-demo-shell.is-single {
-        max-width: 1560px;
-      }
-      .fez-demo-shell.is-single .fez-demo-item {
-        margin-bottom: 0;
-      }
-      .fez-demo-main {
-        min-width: 0;
-      }
-      @media (max-width: 640px) {
-        .fez-demo-header {
-          padding-top: 16px;
-        }
-        .fez-demo-brand {
-          flex-direction: column;
-          gap: 4px;
-        }
-      }
-      @media (max-width: 980px) {
-        .fez-demo-shell {
-          display: block;
-        }
-      }
-      .fez-demo-item {
-        margin-bottom: 40px;
-        scroll-margin-top: 72px;
-      }
-      .fez-demo-anchor {
-        display: block;
-        height: 0;
-        scroll-margin-top: 72px;
-      }
-      .fez-demo-title {
-        display: flex;
-        align-items: center;
-        gap: 15px;
-        font-size: 18px;
-        font-weight: 600;
-        margin: 0 0 25px 0;
-        &::before {
-          content: '';
-          flex: 1;
-          height: 1px;
-          background: #ddd;
-        }
-        &::after {
-          content: '';
-          flex: 1;
-          height: 1px;
-          background: #ddd;
-        }
-        .fez-demo-show-all, .fez-demo-open-single {
-          font-size: 14px;
-          font-weight: normal;
-          color: #666;
-          text-decoration: none;
-          cursor: pointer;
-          &:hover { text-decoration: underline; }
-        }
-      }
-      .fez-demo-cols {
-        display: flex;
-        gap: 40px;
-        @media (max-width: 768px) {
-          flex-direction: column;
-          gap: 20px;
-        }
-      }
-      .fez-demo-left, .fez-demo-right {
-        flex: 1;
-        min-width: 0;
-        overflow: visible;
-      }
-      .fez-demo-content {
-        min-height: 50px;
-        text-align: left;
-        h3, h4, h5 { margin: 16px 0 8px; }
-        h3:first-child, h4:first-child, h5:first-child { margin-top: 0; }
-      }
-      .fez-demo-info {
-        text-align: left;
-        background: #fff;
-        border: 1px solid #ddd;
-        border-radius: 6px;
-        padding: 20px;
-        line-height: 1.6;
-        ul { margin: 0; padding-left: 20px; }
-        code { background: #e8e8e8; padding: 2px 5px; border-radius: 3px; font-size: 13px; }
-      }
-      .fez-demo-buttons {
-        margin-top: 30px;
-        display: flex;
-        gap: 10px;
-      }
-      .fez-demo-undocumented {
-        margin-top: 40px;
-        padding-top: 20px;
-        border-top: 1px solid #ddd;
-        h3 { font-size: 16px; font-weight: 600; color: #6b7280; margin: 0 0 12px; }
-        .fez-demo-undocumented-list { display: flex; flex-wrap: wrap; gap: 8px; }
-      }
-      .fez-demo-btn {
-        padding: 8px 16px;
-        border: 1px solid #ccc;
-        background: #fff;
-        color: #333;
-        font: inherit;
-        line-height: 1.2;
-        border-radius: 4px;
-        cursor: pointer;
-        box-shadow: none;
-        &:hover { background: #f0f0f0; color: #333; }
-      }`;
-          }
-          HTML() {
-            return `{#if state.ready}
-        <header class="fez-demo-header {state.filtered ? 'is-single' : ''}">
-          <a class="fez-demo-brand" href="{state.allComponentsUrl}">
-            <span class="fez-demo-logo">Fez</span>
-            <span class="fez-demo-subtitle">Component demos</span>
-          </a>
-        </header>
-        <div class="fez-demo-shell {state.filtered ? 'is-single' : ''}">
-          <main class="fez-demo-main">
-            {#each state.components as name}
-              <div class="fez-demo-item" data-demo-name={name}>
-                <a class="fez-demo-anchor" id="fez-demo-{name}" name="fez-demo-{name}" aria-hidden="true"></a>
-                <h2 class="fez-demo-title">{name}{#if state.filtered} <a href="{state.showAllUrl}" class="fez-demo-show-all">show all</a>{:else} <a onclick="fez.openSingle('{name}')" class="fez-demo-open-single">open</a>{/if}</h2>
-                <div class="fez-demo-cols">
-                  <div class="fez-demo-left">
-                    <div class="fez-demo-content" data-name={name} fez-use="renderDemo"></div>
-                  </div>
-                  <div class="fez-demo-right">
-                    <div class="fez-demo-info" data-name={name} fez-use="renderInfo"></div>
-                    <div class="fez-demo-buttons">
-                      <button class="fez-demo-btn" onclick="fez.showHtml('{name}')">Demo HTML</button>
-                      <button class="fez-demo-btn" onclick="fez.showFez('{name}')">Fez Component</button>
-                      <button class="fez-demo-btn" onclick="fez.openCodePen('{name}')">CodePen</button>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            {/each}
-            {#if state.undocumented.length}
-              <div class="fez-demo-undocumented">
-                <h3>Undocumented</h3>
-                <div class="fez-demo-undocumented-list">
-                  {#each state.undocumented as name}
-                    <button class="fez-demo-btn" onclick="fez.showFez('{name}')">{name}</button>
-                  {/each}
-                </div>
-              </div>
-            {/if}
-          </main>
-        </div>
-      {:else}
-        <div style="text-align: center; color: #888;">Loading components...</div>
-      {/if}`;
           }
         }
       );
@@ -1736,854 +409,6 @@ function n(name, attrs = {}, data) {
     }
   }
   return node;
-}
-
-// src/fez/lib/template-compiler.js
-init_template_compiler_lib();
-
-// src/fez/lib/close-custom-tags.js
-init_template_compiler_lib();
-var SELF_CLOSING_TAGS = /* @__PURE__ */ new Set([
-  "area",
-  "base",
-  "br",
-  "col",
-  "embed",
-  "hr",
-  "img",
-  "input",
-  "link",
-  "meta",
-  "source",
-  "track",
-  "wbr"
-]);
-function closeCustomTags(html) {
-  const tagRe = /<([a-z][a-z0-9-]*)\b/gi;
-  let out = "";
-  let pos = 0;
-  let match;
-  while (match = tagRe.exec(html)) {
-    const attrsStart = match.index + match[0].length;
-    const end = scanTagEnd(html, attrsStart);
-    if (end < 0) {
-      break;
-    }
-    const tag = match[1];
-    const attrs = html.slice(attrsStart, end);
-    if (attrs.trimEnd().endsWith("/") && !SELF_CLOSING_TAGS.has(tag.toLowerCase())) {
-      out += html.slice(pos, match.index) + `<${tag}${attrs.replace(/\s*\/$/, "")}></${tag}>`;
-      pos = end + 1;
-    }
-    tagRe.lastIndex = end + 1;
-  }
-  return out + html.slice(pos);
-}
-
-// src/fez/lib/template-compiler.js
-init_evaluate();
-function createTemplateCompiler(text, opts = {}) {
-  try {
-    const source = compileTemplateLiteral(text, opts);
-    const body = `const fez = this;
-with (this) {
-return \`${source}\`
-}`;
-    const tplFunc = opts.scope ? opts.scope(body) : evaluate("a template", body);
-    return wrapRender((ctx) => tplFunc.call(ctx), opts, source);
-  } catch (e) {
-    if (opts.strict) {
-      throw new Error(`FEZ template compile error in <${opts.name || "unknown"}>: ${e.message}`, {
-        cause: e
-      });
-    }
-    console.error(`FEZ template compile error in <${opts.name || "unknown"}>:`, e.message);
-    console.error("Template:", text.substring(0, 200));
-    return () => "";
-  }
-}
-function wrapRender(render, opts = {}, source = "") {
-  const componentName = opts.name || "unknown";
-  return (ctx) => {
-    try {
-      return render(ctx);
-    } catch (e) {
-      if (opts.strict) {
-        throw new Error(
-          `FEZ template runtime error in <${ctx.fezName || componentName}>: ${e.message}`,
-          { cause: e }
-        );
-      }
-      console.error(`FEZ template runtime error in <${ctx.fezName || componentName}>:`, e.message);
-      if (source) {
-        console.error("Template source:", source.substring(0, 500));
-      }
-      ctx._fezTemplateError = e;
-      return null;
-    }
-  };
-}
-function compileTemplateLiteral(text, opts = {}) {
-  const componentName = opts.name || "unknown";
-  const staticMode = opts.static === true;
-  const handlers = opts.precompile ? [] : null;
-  if (!staticMode) {
-    text = text.replace(/\bfez:([a-z][a-z0-9-]*)=/gi, "fez-$1=");
-    text = text.replace(
-      /\bon([a-z]+)!=(["'])([\s\S]*?)\2/gi,
-      (_, ev, q, body) => `on${ev}=${q}fez.fezBang(event) && (${body})${q}`
-    );
-    if (handlers) {
-      text = mapTags(text, (tag) => rewritePrecompiledHandlers(tag, handlers));
-    }
-  }
-  text = injectEachKeys(text);
-  text = mapTags(text, rewriteClassDirectives);
-  text = mapTags(text, rewriteStyleDirectives);
-  mapTags(text, rejectForeignAttrs);
-  const keepOnComponent = text.match(/<([a-z]+-[a-z][a-z0-9-]*)\b[^>]*\bfez-keep=/);
-  if (keepOnComponent) {
-    console.error(
-      `FEZ: fez:keep must be on plain HTML elements, not on fez components. Found on <${keepOnComponent[1]}> in <${componentName}>`
-    );
-  }
-  const blocks = {};
-  text = text.replace(/\{@block\s+(\w+)\}([\s\S]*?)\{\/block\}/g, (_, name, content) => {
-    blocks[name] = content;
-    return "";
-  });
-  text = text.replace(/\{@block:(\w+)\}/g, (_, name) => blocks[name] || "");
-  if (!staticMode) {
-    text = mapTags(text, rewriteColonProps);
-    text = text.replace(/<!--[\s\S]*?-->/g, "");
-    text = stripNodeWhitespace(text).trim();
-  }
-  text = closeCustomTags(text);
-  text = text.replace(/<slot\s*\/>/gi, "<slot></slot>");
-  if (!staticMode) {
-    text = autoInjectKeys(text);
-  }
-  let result = "";
-  let i = 0;
-  const ifStack = [];
-  const loopVarStack = [];
-  const loopItemVarStack = [];
-  const loopMaybeItemStack = [];
-  const loopStack = [];
-  const blockStack = [];
-  const rootFrame = { consts: [] };
-  const awaitStack = [];
-  let awaitCounter = 0;
-  let rawFrom = 0;
-  let rawUntil = -1;
-  const openBlock = (kind, open) => blockStack.push({ kind, open, consts: [] });
-  const closeConsts = (frame) => {
-    while (frame.consts.length) {
-      const c = frame.consts.pop();
-      result += "`)(" + c.expr + ")}";
-      loopVarStack.pop();
-      loopItemVarStack.pop();
-      loopMaybeItemStack.pop();
-    }
-  };
-  const closeBranch = () => closeConsts(blockStack[blockStack.length - 1] || rootFrame);
-  const closeBlock = (kind, close) => {
-    closeBranch();
-    const top = blockStack.pop();
-    if (top?.kind !== kind) {
-      throw new Error(top ? `{${close}} closes {${top.open}}` : `{${close}} without an open block`);
-    }
-  };
-  const currentBlock = () => blockStack[blockStack.length - 1]?.kind;
-  const currentAwait = (tag) => {
-    if (currentBlock() !== "await") {
-      throw new Error(`{${tag}} without matching {#await}`);
-    }
-    return awaitStack[awaitStack.length - 1];
-  };
-  while (i < text.length) {
-    const rawOpen = text[i] === "<" && text.slice(i, i + 8).match(/^<(script|style)\b/i);
-    if (rawOpen) {
-      const close = text.slice(i).search(new RegExp(`</${rawOpen[1]}\\s*>`, "i"));
-      const end = close < 0 ? text.length : i + close;
-      const openEnd = scanTagEnd(text, i + 1);
-      if (openEnd > 0 && openEnd < end) {
-        rawUntil = end;
-        rawFrom = openEnd + 1;
-      }
-    }
-    if (rawUntil > i && i >= rawFrom) {
-      result += text.slice(i, rawUntil).replace(/[\\`]|\$\{/g, (m) => "\\" + m);
-      i = rawUntil;
-      continue;
-    }
-    if (text[i] === "`" && !insideTag(text, i)) {
-      result += "\\`";
-      i++;
-      continue;
-    }
-    if (text[i] === "`") {
-      result += "\\`";
-      i++;
-      while (i < text.length && text[i] !== "`") {
-        if (text[i] === "\\") {
-          result += "\\\\";
-          i++;
-          if (i < text.length) {
-            if (text[i] === "`") {
-              result += "\\`";
-            } else if (text[i] === "$") {
-              result += "\\$";
-            } else {
-              result += text[i];
-            }
-            i++;
-          }
-        } else if (text[i] === "$" && text[i + 1] === "{") {
-          result += "\\${";
-          i += 2;
-          let depth = 1;
-          while (i < text.length && depth > 0) {
-            if (text[i] === "{") {
-              depth++;
-            } else if (text[i] === "}") {
-              depth--;
-            }
-            if (depth > 0 || text[i] !== "}") {
-              if (text[i] === "`") {
-                result += "\\`";
-              } else if (text[i] === "\\") {
-                result += "\\\\";
-              } else {
-                result += text[i];
-              }
-            } else {
-              result += "}";
-            }
-            i++;
-          }
-        } else {
-          if (text[i] === "$") {
-            result += "\\$";
-          } else {
-            result += text[i];
-          }
-          i++;
-        }
-      }
-      if (i < text.length) {
-        result += "\\`";
-        i++;
-      }
-      continue;
-    }
-    if (text[i] === "\\" && (text[i + 1] === "{" || text[i + 1] === "}")) {
-      result += text[i + 1];
-      i += 2;
-      continue;
-    }
-    if (text[i] === "{") {
-      const { expression, endIndex } = extractBracedExpression(text, i);
-      let expr = expression.trim();
-      if (/^(\w+|"\w+"|'\w+')\s*:/.test(expr)) {
-        result += "{" + expression + "}";
-        i = endIndex + 1;
-        continue;
-      }
-      const elseIf = expr.match(ELSE_IF_RE);
-      if (expr.startsWith("#if ")) {
-        const cond = expr.slice(4);
-        result += "${Fez.util.isTruthy(" + cond + ") ? `";
-        ifStack.push(false);
-        openBlock("if", "#if");
-      } else if (expr.startsWith("#unless ")) {
-        const cond = expr.slice(8);
-        result += "${!Fez.util.isTruthy(" + cond + ") ? `";
-        ifStack.push(false);
-        openBlock("if", "#unless");
-      } else if (expr === ":else" || expr === "else") {
-        closeBranch();
-        if (currentBlock() === "loop") {
-          loopStack[loopStack.length - 1].hasElse = true;
-          result += '`).join("") : `';
-        } else if (currentBlock() === "if") {
-          result += "` : `";
-          ifStack[ifStack.length - 1] = true;
-        } else {
-          throw new Error("{:else} without matching {#if}, {#unless}, {#each}, or {#for}");
-        }
-      } else if (elseIf) {
-        if (currentBlock() !== "if") {
-          throw new Error(`{${expr}} without matching {#if}`);
-        }
-        closeBranch();
-        result += "` : Fez.util.isTruthy(" + expr.slice(elseIf[0].length) + ") ? `";
-      } else if (expr === "/if" || expr === "/unless") {
-        closeBlock("if", expr);
-        const hasElse = ifStack.pop();
-        result += hasElse ? "`}" : "` : ``}";
-      } else if (expr.startsWith("#each ") || expr.startsWith("#for ")) {
-        const isEach = expr.startsWith("#each ");
-        let collection, binding;
-        if (isEach) {
-          const rest = expr.slice(6);
-          const asIdx = rest.lastIndexOf(" as ");
-          if (asIdx < 0) {
-            throw new Error(`{#each} is missing " as ": {${expr}}`);
-          }
-          collection = rest.slice(0, asIdx).trim();
-          binding = rest.slice(asIdx + 4).trim();
-        } else {
-          const rest = expr.slice(5);
-          const inIdx = rest.indexOf(" in ");
-          if (inIdx < 0) {
-            throw new Error(`{#for} is missing " in ": {${expr}}`);
-          }
-          binding = rest.slice(0, inIdx).trim();
-          collection = rest.slice(inIdx + 4).trim();
-        }
-        const depth = loopStack.length;
-        const collectionExpr = buildCollectionExpr(collection, binding);
-        const { params, implicitIndex } = buildLoopParams(binding, depth, loopVarStack.flat());
-        loopVarStack.push(getLoopVarNames(binding, implicitIndex));
-        loopItemVarStack.push(getLoopItemVars(binding, !isEach));
-        const pairVars = getLoopItemVars(binding, true);
-        loopMaybeItemStack.push(
-          isEach ? pairVars.filter((v) => !loopItemVarStack.at(-1).includes(v)) : []
-        );
-        loopStack.push({ collectionExpr, hasElse: false, depth });
-        openBlock("loop", isEach ? "#each" : "#for");
-        result += "${((_arr) => _arr.length ? _arr.map((" + params + ") => `";
-      } else if (expr === "/each" || expr === "/for") {
-        closeBlock("loop", expr);
-        loopVarStack.pop();
-        loopItemVarStack.pop();
-        loopMaybeItemStack.pop();
-        const loopInfo = loopStack.pop();
-        if (loopInfo.hasElse) {
-          result += "`)(" + loopInfo.collectionExpr + ")}";
-        } else {
-          result += '`).join("") : "")(' + loopInfo.collectionExpr + ")}";
-        }
-      } else if (expr.startsWith("#key ")) {
-        openBlock("key", "#key");
-      } else if (expr === "/key") {
-        closeBlock("key", expr);
-      } else if (expr.startsWith("@const ")) {
-        const decl = expr.slice(7);
-        const eq = findAssignment(decl);
-        if (eq < 0) {
-          throw new Error(`{@const} needs a name and a value: {${expr}}`);
-        }
-        const target = decl.slice(0, eq).trim();
-        const value = decl.slice(eq + 1).trim();
-        (blockStack[blockStack.length - 1] || rootFrame).consts.push({ expr: value });
-        const names = target.match(/[A-Za-z_$][\w$]*/g) || [];
-        loopVarStack.push(names);
-        loopItemVarStack.push(names);
-        loopMaybeItemStack.push([]);
-        result += "${((" + target + ") => `";
-      } else if (expr.startsWith("#await ")) {
-        const loopKeys = loopStack.filter((l) => !l.hasElse).map((l) => ` + "-" + _fezI${l.depth}`);
-        awaitStack.push({
-          awaitKey: `"${awaitCounter++}"${loopKeys.join("")}`,
-          promiseExpr: expr.slice(7).trim(),
-          hasThen: false,
-          hasCatch: false
-        });
-        openBlock("await", "#await");
-        result += '${((_aw) => _aw.status === "pending" ? `';
-      } else if (expr === ":then" || expr.startsWith(":then ")) {
-        const awaitInfo = currentAwait(":then");
-        closeBranch();
-        awaitInfo.hasThen = true;
-        const thenVar = expr.slice(5).trim() || "_value";
-        result += '` : _aw.status === "resolved" ? ((' + thenVar + ") => `";
-      } else if (expr === ":catch" || expr.startsWith(":catch ")) {
-        const awaitInfo = currentAwait(":catch");
-        closeBranch();
-        awaitInfo.hasCatch = true;
-        const catchVar = expr.slice(6).trim() || "_error";
-        result += (awaitInfo.hasThen ? "`)(_aw.value)" : "`") + ' : _aw.status === "rejected" ? ((' + catchVar + ") => `";
-      } else if (expr === "/await") {
-        closeBlock("await", expr);
-        const awaitInfo = awaitStack.pop();
-        const tail = awaitInfo.hasCatch ? "`)(_aw.error)" : awaitInfo.hasThen ? "`)(_aw.value)" : "`";
-        result += tail + " : ``)(Fez._.fezAwait(fez, " + awaitInfo.awaitKey + ", " + awaitInfo.promiseExpr + (awaitInfo.hasCatch ? ", true" : "") + "))}";
-      } else if (expr.startsWith("@html ")) {
-        const content = expr.slice(6);
-        result += "${" + content + "}";
-      } else if (expr.startsWith("@json ")) {
-        const content = expr.slice(6);
-        result += '${`<pre class="json">${Fez.util.htmlEscape(JSON.stringify(' + content + ", null, 2))}</pre>`}";
-      } else if (/^[#@/]/.test(expr) || /^:[a-z]/.test(expr)) {
-        throw new Error(`Unknown template directive {${expr}}${directiveHint(expr)}`);
-      } else if (isArrowFunction(expr) && getAttributeContext(text, i) || /^[A-Za-z_$][\w$]*$/.test(expr) && getEventAttributeContext(text, i)) {
-        if (!isArrowFunction(expr)) {
-          expr = `(event) => ${expr}(event)`;
-        }
-        if (getEventAttributeContext(text, i)) {
-          const allLoopVars = loopVarStack.flat();
-          const allItemVars = loopItemVarStack.flat();
-          const handler = transformArrowToHandler(
-            expr,
-            allLoopVars,
-            allItemVars,
-            loopMaybeItemStack.flat()
-          );
-          result += '"' + handler.replace(/"/g, "&quot;") + '"';
-        } else {
-          result += '"' + escapeLiteralAttr(expr) + '"';
-        }
-      } else {
-        const attrContext = getAttributeContext(text, i);
-        const written = attrContext && result.match(/\s([^\s=]+)\s*=\s*$/);
-        if (written?.[1].toLowerCase() === attrContext) {
-          result = result.slice(0, written.index);
-          result += "${Fez.util.htmlAttr(" + JSON.stringify(written[1]) + ", " + expr + ")}";
-        } else if (attrContext) {
-          result += '"${Fez.util.htmlEscape(' + expr + ')}"';
-        } else if (/^on[a-z]+$/i.test(quotedAttrContext(text, i)?.name || "")) {
-          result += "${Fez.util.htmlEscape(Fez.util.jsEscape(" + expr + "))}";
-        } else {
-          result += "${Fez.util.htmlEscape(" + expr + ")}";
-        }
-      }
-      i = endIndex + 1;
-      continue;
-    }
-    if (text[i] === "$" && text[i + 1] === "{") {
-      result += "\\$";
-    } else if (text[i] === "\\") {
-      result += "\\\\";
-    } else {
-      result += text[i];
-    }
-    i++;
-  }
-  if (blockStack.length) {
-    throw new Error(`{${blockStack[blockStack.length - 1].open}} is never closed`);
-  }
-  closeConsts(rootFrame);
-  if (typeof Fez !== "undefined" && Fez.LOG) {
-    const dynamicFezThis = result.match(/fez-this="[^"]*\{[^}]+\}[^"]*"/g);
-    if (dynamicFezThis) {
-      console.warn(
-        `Fez <${componentName}>: Dynamic fez-this values won't get auto-ID for DOM differ matching:`,
-        dynamicFezThis
-      );
-    }
-  }
-  if (handlers) {
-    result = result.replace(
-      /\u0001(\d+)\u0001/g,
-      (_, index2) => "${fez.fezGlobals.setHandler(" + handlers[index2] + ")}"
-    );
-  }
-  return result;
-}
-var HANDLER_ENTITIES = {
-  "&lt;": "<",
-  "&gt;": ">",
-  "&amp;": "&",
-  "&quot;": '"',
-  "&#39;": "'",
-  "&apos;": "'"
-};
-function rewritePrecompiledHandlers(tag, handlers) {
-  const attrs = scanAttributes(tag);
-  const events = attrs.filter((a) => /^on[a-z]+$/i.test(a.name) && a.value.trim());
-  const use = attrs.find((a) => a.name === "fez-use" && a.quote === "{");
-  if (!events.length && !use) {
-    return tag;
-  }
-  const park = (source) => `${handlers.push(source) - 1}`;
-  let out = "";
-  let pos = 0;
-  for (const attr of attrs) {
-    if (attr === use || events.includes(attr)) {
-      out += tag.slice(pos, attr.start);
-      pos = attr.end;
-    }
-  }
-  out += tag.slice(pos);
-  let extra = "";
-  if (use) {
-    extra += ` fez-use="@{UID}:${park(`(${use.value.trim()})`)}"`;
-  }
-  if (events.length) {
-    const list = events.map((a) => `${a.name.slice(2).toLowerCase()}:${park(handlerFunction(a))}`);
-    extra += ` fez-on="{UID} ${list.join(" ")}"`;
-  }
-  return out.replace(/\s*(\/?>)$/, `${extra}$1`);
-}
-function handlerFunction(attr) {
-  const value = attr.value.trim();
-  if (attr.quote !== "{") {
-    return `function (event) {
-${handlerBody(value)}
-}`;
-  }
-  if (isArrowFunction(value)) {
-    return `function (event) {
-(${value}).call(this, event);
-}`;
-  }
-  if (/^[A-Za-z_$][\w$]*$/.test(value)) {
-    return `function (event) {
-${value}(event);
-}`;
-  }
-  return `function (event) {
-const _fezHandler = (${value});
-if (typeof _fezHandler === 'function') _fezHandler.call(this, event);
-}`;
-}
-function handlerBody(code) {
-  code = code.replace(/&(?:lt|gt|amp|quot|#39|apos);/g, (e) => HANDLER_ENTITIES[e]);
-  let out = "";
-  let i = 0;
-  while (i < code.length) {
-    const ch = code[i];
-    if (ch === "\\" && (code[i + 1] === "{" || code[i + 1] === "}")) {
-      out += code[i + 1];
-      i += 2;
-    } else if (ch === "'" || ch === '"') {
-      let j = i + 1;
-      let literal = "";
-      let interpolated = false;
-      while (j < code.length && code[j] !== ch) {
-        if (code[j] === "\\") {
-          literal += code.slice(j, j + 2);
-          j += 2;
-        } else if (code[j] === "{") {
-          const { expression, endIndex } = extractBracedExpression(code, j);
-          literal += "${" + expression.trim() + "}";
-          interpolated = true;
-          j = endIndex + 1;
-        } else {
-          literal += code[j] === "`" ? "\\`" : code[j] === "$" && code[j + 1] === "{" ? "\\$" : code[j];
-          j++;
-        }
-      }
-      out += interpolated ? "`" + literal + "`" : code.slice(i, j + 1);
-      i = j + 1;
-    } else if (ch === "`") {
-      let j = i + 1;
-      while (j < code.length && code[j] !== "`") {
-        j += code[j] === "\\" ? 2 : 1;
-      }
-      out += code.slice(i, j + 1);
-      i = j + 1;
-    } else if (ch === "{") {
-      const { expression, endIndex } = extractBracedExpression(code, i);
-      const expr = expression.trim();
-      out += /^(\w+|"\w+"|'\w+')\s*:/.test(expr) ? `{${expression}}` : `(${expr})`;
-      i = endIndex + 1;
-    } else {
-      out += ch;
-      i++;
-    }
-  }
-  return out;
-}
-var DIRECTIVE_HINTS = {
-  "@debug": "use {@json value} or console.log in beforeRender()",
-  "#snippet": "use a child component, or {@block name}...{/block} for static markup",
-  "@render": "pass markup as a child component or slot"
-};
-function directiveHint(expr) {
-  const hint = DIRECTIVE_HINTS[expr.match(/^[#@][a-z]+/)?.[0]];
-  return hint ? ` - ${hint}` : "";
-}
-function rejectForeignAttrs(tag) {
-  for (const attr of scanAttributes(tag)) {
-    if (/^on:/.test(attr.name)) {
-      throw new Error(
-        `${attr.name} is Svelte syntax - write on${attr.name.slice(3).split("|")[0]}={...}`
-      );
-    }
-    if (/^bind:/.test(attr.name)) {
-      throw new Error(`${attr.name} is Svelte syntax - use fez:bind="state.key" on inputs`);
-    }
-  }
-  return tag;
-}
-function insideTag(text, pos) {
-  return text.lastIndexOf("<", pos) > text.lastIndexOf(">", pos);
-}
-var ELSE_IF_RE = /^:?(?:else\s+if|elseif|elsif)\s+/;
-function escapeLiteralAttr(value) {
-  return value.replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("\\", "\\\\").replaceAll("`", "\\`").replaceAll("${", "\\${");
-}
-function findAssignment(decl) {
-  let depth = 0;
-  for (let i = 0; i < decl.length; i++) {
-    const ch = decl[i];
-    if ("([{".includes(ch)) {
-      depth++;
-    } else if (")]}".includes(ch)) {
-      depth--;
-    } else if (ch === "=" && !depth && !"=<>!".includes(decl[i - 1]) && !"=>".includes(decl[i + 1])) {
-      return i;
-    }
-  }
-  return -1;
-}
-function injectEachKeys(text) {
-  if (!/\{#each\s[^}]*\)\s*\}/.test(text)) {
-    return text;
-  }
-  let out = "";
-  let pos = 0;
-  let pendingKey = null;
-  while (pos < text.length) {
-    const ch = text[pos];
-    if (ch === "\\" && text[pos + 1] === "{") {
-      out += "\\{";
-      pos += 2;
-    } else if (ch === "{") {
-      let end;
-      try {
-        end = extractBracedExpression(text, pos).endIndex;
-      } catch {
-        end = pos;
-      }
-      let directive = text.slice(pos, end + 1);
-      const keyed = directive.match(/^\{(#each\s[\s\S]*\sas\s[\s\S]*?)\s*\(([\s\S]+)\)\s*\}$/);
-      if (keyed && balanced(keyed[2])) {
-        directive = `{${keyed[1]}}`;
-        pendingKey = keyed[2].trim();
-      }
-      out += directive;
-      pos = end + 1;
-    } else if (ch === "<" && /[a-zA-Z]/.test(text[pos + 1] || "")) {
-      const end = scanTagEnd(text, pos + 1);
-      if (end < 0) {
-        out += text.slice(pos);
-        break;
-      }
-      let tag = text.slice(pos, end + 1);
-      if (pendingKey !== null) {
-        if (!scanAttributes(tag).some((a) => a.name === "key")) {
-          tag = tag.replace(/^(<[a-zA-Z][\w:-]*)/, `$1 key={${pendingKey}}`);
-        }
-        pendingKey = null;
-      }
-      out += tag;
-      pos = end + 1;
-    } else {
-      out += ch;
-      pos++;
-    }
-  }
-  return out;
-}
-function balanced(expr) {
-  let depth = 0;
-  for (const ch of expr) {
-    depth += ch === "(" ? 1 : ch === ")" ? -1 : 0;
-    if (depth < 0) {
-      return false;
-    }
-  }
-  return depth === 0;
-}
-function rewriteStyleDirectives(tag) {
-  if (!/\sstyle:[\w-]+=/.test(tag)) {
-    return tag;
-  }
-  const attrs = scanAttributes(tag);
-  const directives = attrs.filter((a) => a.name.startsWith("style:"));
-  if (!directives.length) {
-    return tag;
-  }
-  const styleAttr = attrs.find((a) => a.name === "style");
-  const dropped = /* @__PURE__ */ new Set([...directives, styleAttr]);
-  let out = "";
-  let pos = 0;
-  for (const attr of attrs) {
-    if (dropped.has(attr)) {
-      out += tag.slice(pos, attr.start);
-      pos = attr.end;
-    }
-  }
-  out += tag.slice(pos);
-  let base = !styleAttr ? "" : styleAttr.quote === "{" ? `{${styleAttr.value}}` : styleAttr.value.trim();
-  if (base && !base.endsWith(";")) {
-    base += ";";
-  }
-  const props = directives.map((d) => `{Fez.util.styleProp('${d.name.slice(6)}', (${d.value}))}`).join("");
-  return out.replace(/\s*(\/?>)$/, ` style="${base}${props}"$1`);
-}
-function rewriteColonProps(tag) {
-  if (!/\s:[\w-]+=/.test(tag)) {
-    return tag;
-  }
-  let out = "";
-  let pos = 0;
-  for (const attr of scanAttributes(tag)) {
-    const expr = attr.value.trim();
-    if (attr.name.length < 2 || attr.name[0] !== ":" || !attr.quote || !expr) {
-      continue;
-    }
-    out += tag.slice(pos, attr.start);
-    out += ` ${attr.name}={\`Fez(\${UID}).fezGlobals.value(\${fez.fezGlobals.set((${expr}))})\`}`;
-    pos = attr.end;
-  }
-  return out + tag.slice(pos);
-}
-function rewriteClassDirectives(tag) {
-  if (!/\sclass:[\w-]+=/.test(tag)) {
-    return tag;
-  }
-  const attrs = scanAttributes(tag);
-  const directives = attrs.filter((a) => a.name.startsWith("class:"));
-  if (!directives.length) {
-    return tag;
-  }
-  const classAttr = attrs.find((a) => a.name === "class");
-  const dropped = /* @__PURE__ */ new Set([...directives, classAttr]);
-  let out = "";
-  let pos = 0;
-  for (const attr of attrs) {
-    if (dropped.has(attr)) {
-      out += tag.slice(pos, attr.start);
-      pos = attr.end;
-    }
-  }
-  out += tag.slice(pos);
-  const base = !classAttr ? "" : classAttr.quote === "{" ? `{${classAttr.value}}` : classAttr.value;
-  const ternaries = directives.map((d) => ` {(${d.value}) ? '${d.name.slice(6)}' : ''}`).join("");
-  return out.replace(/\s*(\/?>)$/, ` class="${(base + ternaries).trim()}"$1`);
-}
-function autoInjectKeys(text) {
-  let keyCounter = 0;
-  const scopeStack = [];
-  let result = "";
-  let pos = 0;
-  const injectTag = (tag) => {
-    const attrs = scanAttributes(tag);
-    let extra = "";
-    const suffix = scopeStack.map((s) => {
-      if (s.type === "loop" && !s.inElse) {
-        return `-{_fezI${s.depth}}`;
-      }
-      return s.type === "key" ? `-k{Fez.util.fnv1(String(${s.expr}))}` : "";
-    }).join("");
-    if (!attrs.some((a) => a.name === "key")) {
-      const name = scopeStack.some((s) => s.type === "key") ? "key" : "fez-key";
-      extra += ` ${name}="${keyCounter++}${suffix}"`;
-    }
-    const fezThis = attrs.find((a) => a.name === "fez-this");
-    if (fezThis?.quote === '"' && !fezThis.value.includes("{") && !attrs.some((a) => a.name === "id")) {
-      extra += ` id="fez-{UID}-${fezThis.value.replace(/[^a-zA-Z0-9]/g, "-")}${suffix}"`;
-    }
-    return tag.endsWith("/>") ? tag.slice(0, -2) + extra + "/>" : tag.slice(0, -1) + extra + ">";
-  };
-  while (pos < text.length) {
-    const ch = text[pos];
-    if (ch === "\\" && text[pos + 1] === "{") {
-      result += "\\{";
-      pos += 2;
-    } else if (ch === "{") {
-      let end;
-      try {
-        end = extractBracedExpression(text, pos).endIndex;
-      } catch {
-        end = pos;
-      }
-      const directive = text.slice(pos + 1, end).trim();
-      if (/^#key /.test(directive)) {
-        scopeStack.push({ type: "key", expr: directive.slice(5).trim() });
-      } else if (/^#(if|unless|await) /.test(directive)) {
-        scopeStack.push({ type: "block" });
-      } else if (/^#(each|for) /.test(directive)) {
-        const depth = scopeStack.filter((s) => s.type === "loop").length;
-        scopeStack.push({ type: "loop", depth, inElse: false });
-      } else if (/^\/(if|unless|await|each|for|key)$/.test(directive)) {
-        scopeStack.pop();
-      } else if (directive === ":else" || directive === "else" || ELSE_IF_RE.test(directive)) {
-        const top = scopeStack[scopeStack.length - 1];
-        if (top?.type === "loop") {
-          top.inElse = true;
-        }
-      }
-      result += text.slice(pos, end + 1);
-      pos = end + 1;
-    } else if (ch === "<" && /[a-zA-Z]/.test(text[pos + 1] || "")) {
-      const end = scanTagEnd(text, pos + 1);
-      if (end < 0) {
-        result += text.slice(pos);
-        break;
-      }
-      result += injectTag(text.slice(pos, end + 1));
-      pos = end + 1;
-    } else {
-      result += ch;
-      pos++;
-    }
-  }
-  return result;
-}
-
-// src/fez/lib/template.js
-var cache = /* @__PURE__ */ new Map();
-function createTemplate(text, opts = {}) {
-  if (opts.scope) {
-    return createTemplateCompiler(normalizeTemplateText(text, opts), opts);
-  }
-  const cacheKey = `${opts.name || ""}\0${opts.strict ? 1 : 0}\0${text}`;
-  if (cache.has(cacheKey)) {
-    return cache.get(cacheKey);
-  }
-  const normalized = normalizeTemplateText(text, opts);
-  const fn = createTemplateCompiler(normalized, opts);
-  cache.set(cacheKey, fn);
-  return fn;
-}
-function slotTemplate(html) {
-  const tag = html.match(/<slot(\s[^>]*)?>/);
-  const has = (attr) => !!tag && new RegExp(`\\s${attr}(?=[\\s>\\/=])`).test(tag[0]);
-  const slotUnwrap = has("unwrap");
-  return {
-    slotUnwrap,
-    slotLive: !!tag && !slotUnwrap && !has("rebuild"),
-    html: html.replace(/<slot(\s[^>]*)?>/, '<div class="fez-slot" fez-keep="default-slot"$1>').replace("</slot>", "</div>")
-  };
-}
-function normalizeTemplateText(text, opts = {}) {
-  if (hasLegacySyntax(text)) {
-    return convertLegacySyntax(text, opts.name);
-  }
-  return text;
-}
-function hasLegacySyntax(text) {
-  return text.includes("{{") && text.includes("}}");
-}
-function convertLegacySyntax(text, componentName) {
-  text = text.replace(/\{\{block\s+(\w+)\s*\}\}/g, "{@block $1}");
-  text = text.replace(/\{\{\/block\}\}/g, "{/block}");
-  text = text.replace(/\{\{block:([\w\-]+)\s*\}\}/g, "{@block:$1}");
-  text = text.replace(/\{\{#?if\s+(.*?)\}\}/g, "{#if $1}");
-  text = text.replace(/\{\{\/if\}\}/g, "{/if}");
-  text = text.replace(/\{\{#?unless\s+(.*?)\}\}/g, "{#unless $1}");
-  text = text.replace(/\{\{\/unless\}\}/g, "{/unless}");
-  text = text.replace(/\{\{:?else\s+if\s+(.*?)\}\}/g, "{:else if $1}");
-  text = text.replace(/\{\{:?elsif\s+(.*?)\}\}/g, "{:else if $1}");
-  text = text.replace(/\{\{:?elseif\s+(.*?)\}\}/g, "{:else if $1}");
-  text = text.replace(/\{\{:?else\}\}/g, "{:else}");
-  text = text.replace(/\{\{#?for\s+(.*?)\}\}/g, "{#for $1}");
-  text = text.replace(/\{\{\/for\}\}/g, "{/for}");
-  text = text.replace(/\{\{#?each\s+(.*?)\}\}/g, "{#each $1}");
-  text = text.replace(/\{\{\/each\}\}/g, "{/each}");
-  text = text.replace(/\{\{#?(?:raw|html)\s+(.*?)\}\}/g, "{@html $1}");
-  text = text.replace(/\{\{json\s+(.*?)\}\}/g, "{@json $1}");
-  text = text.replace(/\{\{\s*(.*?)\s*\}\}/g, "{$1}");
-  if (componentName) {
-    console.warn(`Fez component "${componentName}" uses old {{ ... }} notation, converting.`);
-  }
-  return text;
 }
 
 // src/fez/instance.js
@@ -3209,6 +1034,30 @@ function playSize(node, prev, next, observer2) {
 
 // src/fez/instance.js
 var BOOLEAN_ATTR_SELECTOR = [...BOOLEAN_ATTRS].map((name) => `[${name}]`).join(",");
+var methodNames = /* @__PURE__ */ new WeakMap();
+function methodsOf(proto) {
+  let names = methodNames.get(proto);
+  if (!names) {
+    names = [];
+    const seen = /* @__PURE__ */ new Set(["constructor"]);
+    for (let p = proto; p && p !== Object.prototype; p = Object.getPrototypeOf(p)) {
+      for (const name of Object.getOwnPropertyNames(p)) {
+        if (seen.has(name)) {
+          continue;
+        }
+        seen.add(name);
+        if (p === FezBase.prototype && name.startsWith("fez")) {
+          continue;
+        }
+        if (typeof Object.getOwnPropertyDescriptor(p, name).value === "function") {
+          names.push(name);
+        }
+      }
+    }
+    methodNames.set(proto, names);
+  }
+  return names;
+}
 var SLOT_VALUE_RE = /^\s*Fez\((\d+)\)\.fezGlobals\.value\((\d+)\)\s*$/;
 var POINTER_RE = /^\s*Fez\._\.POINTER\[(\d+)\]\s*$/;
 var pathKeys = (path) => path.match(/[^.[\]'"\s]+/g) || [];
@@ -3335,22 +1184,22 @@ var FezBase = class _FezBase {
       return this.castProps(node.props, tagName);
     }
     let attrs = {};
-    for (const attr of node.attributes) {
-      if (attr.name !== "fez-slot") {
-        attrs[attr.name] = attr.value;
+    let evaluated;
+    for (const name of node.getAttributeNames()) {
+      if (name[0] === ":") {
+        (evaluated ||= []).push(name);
+      } else if (name !== "fez-slot") {
+        attrs[name] = node.getAttribute(name);
       }
     }
-    for (const [key, val] of Object.entries(attrs)) {
-      if ([":"].includes(key[0])) {
-        delete attrs[key];
-        const slot = val.match(SLOT_VALUE_RE);
-        const pointer = val.match(POINTER_RE);
-        try {
-          const newVal = slot ? Fez._.instances.get(Number(slot[1]))?.fezGlobals.value(Number(slot[2])) : pointer ? Fez._.POINTER[pointer[1]] : evaluate(`${key}="${val}"`, `return (${val})`).bind(newNode)();
-          attrs[key.replace(/^:/, "")] = newVal;
-        } catch (e) {
-          Fez.onError("attr", `<${tagName}> Error evaluating ${key}="${val}": ${e.message}`);
-        }
+    for (const key of evaluated || []) {
+      const val = node.getAttribute(key);
+      const slot = val.match(SLOT_VALUE_RE);
+      const pointer = !slot && val.match(POINTER_RE);
+      try {
+        attrs[key.slice(1)] = slot ? Fez._.instances.get(Number(slot[1]))?.fezGlobals.value(Number(slot[2])) : pointer ? Fez._.POINTER[pointer[1]] : evaluate(`${key}="${val}"`, `return (${val})`).bind(newNode)();
+      } catch (e) {
+        Fez.onError("attr", `<${tagName}> Error evaluating ${key}="${val}": ${e.message}`);
       }
     }
     if (attrs["data-props"]) {
@@ -3412,6 +1261,17 @@ var FezBase = class _FezBase {
       configurable: true
     });
     return schema;
+  }
+  /** The PROPS names, memoized per class like propsSchema */
+  static propsNames() {
+    if (!Object.prototype.hasOwnProperty.call(this, "_propsNames")) {
+      Object.defineProperty(this, "_propsNames", {
+        value: Object.keys(this.propsSchema() || {}),
+        writable: true,
+        configurable: true
+      });
+    }
+    return this._propsNames;
   }
   /**
    * True when a value already is what the PROPS entry declares, so coercion
@@ -3562,15 +1422,17 @@ var FezBase = class _FezBase {
       return props;
     }
     const out = {};
-    for (const name of Object.keys(schema)) {
+    for (const name of this.propsNames()) {
       const v = this.castProp(name, props?.[name], tagName);
       if (v !== void 0) {
         out[name] = v;
       }
     }
-    for (const [name, value] of Object.entries(props || {})) {
-      if (!(name in schema)) {
-        out[name] = value;
+    if (props) {
+      for (const name of Object.keys(props)) {
+        if (!(name in schema)) {
+          out[name] = props[name];
+        }
       }
     }
     return out;
@@ -3869,6 +1731,104 @@ var FezBase = class _FezBase {
     }
     return new Promise((resolve2) => (this._fezTickWaiters ||= []).push(resolve2));
   }
+  /**
+   * Async work tied to dependencies: this.task('user', ([id], { signal }) =>
+   * fetch(url(id), { signal }).then(r => r.json()), () => [this.props.id]).
+   * The promise lands in this.state[key] for {#await state.user}. fn starts
+   * (in a microtask) now and again whenever deps() (an array, compared with
+   * Object.is) changes; a
+   * rerun and destroy abort the previous signal. Returns { run, abort, complete }.
+   * Without a key (this.task(fn, deps)) nothing lands in state: fn writes its
+   * own results, checking signal.aborted after each await (latest run wins).
+   */
+  task(key, fn, deps) {
+    if (typeof key === "function") {
+      [key, fn, deps] = [Symbol("task"), key, fn];
+    }
+    const tasks = this._fezTasks ||= /* @__PURE__ */ new Map();
+    if (tasks.size === 0) {
+      this.addOnDestroy(() => {
+        tasks.forEach((t2) => t2.controller?.abort());
+        tasks.clear();
+      });
+    }
+    tasks.get(key)?.controller?.abort();
+    const t = { fn, deps, args: null, controller: null, promise: null };
+    tasks.set(key, t);
+    this._fezTaskRun(key, t, deps?.() || []);
+    if (this._fezRendered && !this._isRendering) {
+      this.fezScheduleRender();
+    }
+    const complete = () => {
+      const p = t.promise;
+      return p.then(
+        (value) => t.promise === p ? value : complete(),
+        (error) => {
+          if (t.promise !== p) {
+            return complete();
+          }
+          throw error;
+        }
+      );
+    };
+    return {
+      run: () => tasks.get(key) === t ? this._fezTaskRun(key, t, t.deps?.() || []) : t.promise,
+      abort: () => t.controller?.abort(),
+      get complete() {
+        return complete();
+      }
+    };
+  }
+  _fezTaskRun(key, t, args) {
+    t.controller?.abort();
+    const controller = t.controller = new AbortController();
+    t.args = args;
+    const { signal } = controller;
+    const promise = t.promise = new Promise(
+      (resolve2, reject) => queueMicrotask(() => {
+        if (signal.aborted) {
+          reject(signal.reason);
+          return;
+        }
+        try {
+          resolve2(t.fn(args, { signal }));
+        } catch (error) {
+          reject(error);
+        }
+      })
+    );
+    const settled = () => {
+      if (t.controller === controller) {
+        t.controller = null;
+      }
+    };
+    const keyed = typeof key === "string";
+    promise.then(settled, (error) => {
+      settled();
+      if (controller.signal.aborted) {
+        return;
+      }
+      if (!keyed || !this._fezReadsAll && !this._fezReads?.has(key)) {
+        const name = keyed ? `task "${key}"` : "task";
+        this.fezError("task", `${name} failed: ${error?.message || error}`, error);
+      }
+    });
+    if (keyed) {
+      this.state[key] = promise;
+    }
+    return promise;
+  }
+  // Rerun every task whose deps() changed; called inside the render pass so the
+  // deps reads are tracked like template reads.
+  fezCheckTasks() {
+    this._fezTasks?.forEach((t, key) => {
+      const args = t.deps?.() || [];
+      const old = t.args;
+      if (args.length !== old.length || args.some((v, i) => !Object.is(v, old[i]))) {
+        this._fezTaskRun(key, t, args);
+      }
+    });
+  }
   fezFlushTicks() {
     const waiters = this._fezTickWaiters;
     this._fezTickWaiters = null;
@@ -3953,6 +1913,7 @@ var FezBase = class _FezBase {
     this._fezGlobalReads = /* @__PURE__ */ new Set();
     this._fezGlobalReadsAll = false;
     this.beforeRender();
+    this.fezCheckTasks();
     const newNode = this.class.createRootNode(this.root);
     this.fezGlobals.beginRender();
     let renderedTpl;
@@ -3964,7 +1925,7 @@ var FezBase = class _FezBase {
       }
     } else if (typeof template === "string") {
       const name = this.root?.tagName?.toLowerCase();
-      renderedTpl = createTemplate(template, { name })(this);
+      renderedTpl = Fez._.createTemplate(template, { name })(this);
     } else if (typeof template === "function") {
       renderedTpl = template(this);
     }
@@ -3974,23 +1935,22 @@ var FezBase = class _FezBase {
       this.fezBubbleError(error);
       return;
     }
-    let newHash = null;
+    let html = null;
     if (renderedTpl) {
       if (renderedTpl instanceof DocumentFragment || renderedTpl instanceof Node) {
         newNode.appendChild(renderedTpl);
       } else {
-        const parsedHtml = this.fezParseHtml(renderedTpl);
-        newHash = Fez.util.fnv1(parsedHtml);
-        if (newHash === this._fezHash && !this.fezGlobals.valuesChanged) {
+        html = this.fezParseHtml(renderedTpl);
+        if (html === this._fezHtml && !this.fezGlobals.valuesChanged) {
           this.fezGlobals.commitRender();
           this.afterRender();
           return;
         }
-        newNode.innerHTML = parsedHtml;
+        newNode.innerHTML = html;
         this.fezPromoteInternalKeys(newNode);
       }
     }
-    this._fezHash = newHash;
+    this._fezHtml = html;
     this.fezKeepNode(newNode);
     const inputValues = this.fezSaveInputValues();
     const flip = measureFlip(this._fezFlipNodes);
@@ -4041,6 +2001,10 @@ var FezBase = class _FezBase {
    */
   fezSaveInputValues() {
     const saved = /* @__PURE__ */ new Map();
+    const directives = this.class.fezDirectives;
+    if (directives && !directives.has("fez-this") && !directives.has("fez-bind")) {
+      return saved;
+    }
     for (const el of this.fezOwnInputs()) {
       if (el._fezThisName && el.type !== "file") {
         saved.set(el.id || el._fezThisName, {
@@ -4092,7 +2056,11 @@ var FezBase = class _FezBase {
    */
   fezRenderPostProcess() {
     const liveSlot = this.class.fezSlotLive ? this.fezOwnSlot() : null;
+    const directives = this.class.fezDirectives;
     const fetchAttr = (name, func) => {
+      if (directives && !directives.has(name)) {
+        return;
+      }
       this.root.querySelectorAll(`*[${name}]`).forEach((n2) => {
         if (liveSlot?.contains(n2)) {
           return;
@@ -4104,7 +2072,9 @@ var FezBase = class _FezBase {
         }
       });
     };
-    this.root.querySelectorAll("[fez-on]").forEach(bindFezOn);
+    if (!directives || directives.has("fez-on")) {
+      this.root.querySelectorAll("[fez-on]").forEach(bindFezOn);
+    }
     fetchAttr("fez-this", (value, n2) => {
       setPath(this._stateRaw, value, n2);
       n2._fezThisName = value;
@@ -4192,6 +2162,9 @@ var FezBase = class _FezBase {
         );
       }
     });
+    if (directives && !directives.has("boolean")) {
+      return;
+    }
     this.root.querySelectorAll(BOOLEAN_ATTR_SELECTOR).forEach((n2) => {
       for (const attr of BOOLEAN_ATTRS) {
         if (!n2.hasAttribute(attr)) {
@@ -4270,24 +2243,14 @@ var FezBase = class _FezBase {
     this.fezRegisterBindMethods();
   }
   /**
-   * Bind all instance methods to this, walking the prototype chain
-   * so inherited FezBase methods (refresh, find, ...) bind too
+   * Bind all instance methods to this, own and inherited (refresh, find, ...),
+   * so this.method can be handed out as a callback. The names are collected
+   * once per class.
    */
   fezRegisterBindMethods() {
-    const methods = /* @__PURE__ */ new Set();
-    let proto = Object.getPrototypeOf(this);
-    while (proto && proto !== Object.prototype) {
-      for (const name of Object.getOwnPropertyNames(proto)) {
-        if (name === "constructor" || methods.has(name)) {
-          continue;
-        }
-        if (typeof Object.getOwnPropertyDescriptor(proto, name).value === "function") {
-          methods.add(name);
-        }
-      }
-      proto = Object.getPrototypeOf(proto);
+    for (const name of methodsOf(Object.getPrototypeOf(this))) {
+      this[name] = this[name].bind(this);
     }
-    methods.forEach((name) => this[name] = this[name].bind(this));
   }
   /**
    * Seed this.state from PROPS entries flagged `state`.
@@ -5205,6 +3168,37 @@ function diffChildren(target, newParent, opts) {
     }
     return;
   }
+  applyMatches(
+    target,
+    orderedMatches(oldChildren, newChildren, opts) || matchChildren(target, oldChildren, newChildren, opts),
+    opts
+  );
+}
+function orderedMatches(oldChildren, newChildren, opts) {
+  if (oldChildren.length !== newChildren.length) {
+    return null;
+  }
+  const matches = [];
+  for (let i = 0; i < newChildren.length; i++) {
+    const oldChild = oldChildren[i];
+    const newChild = newChildren[i];
+    if (oldChild.nodeType !== newChild.nodeType) {
+      return null;
+    }
+    if (oldChild.nodeType !== 1) {
+      matches.push({ old: oldChild, new: newChild, preserve: false });
+      continue;
+    }
+    const desc = describeOld(oldChild, opts);
+    const key = describeNewKey(newChild, opts);
+    if (!desc || !key || desc.key !== key && !desc.aliases?.includes(key)) {
+      return null;
+    }
+    matches.push({ old: oldChild, new: newChild, preserve: !!desc.preserve });
+  }
+  return matches;
+}
+function matchChildren(target, oldChildren, newChildren, opts) {
   const oldByKey = /* @__PURE__ */ new Map();
   const oldDescriptors = /* @__PURE__ */ new Map();
   const addOldKey = (key, child) => {
@@ -5302,6 +3296,9 @@ function diffChildren(target, newParent, opts) {
       removeChild(target, child, opts);
     }
   }
+  return matches;
+}
+function applyMatches(target, matches, opts) {
   let cursor = nextLive(target.firstChild);
   for (const match of matches) {
     if (match.old) {
@@ -5744,695 +3741,27 @@ function attachMorph(Fez3) {
   };
 }
 
-// src/fez/utils/dump.js
-var log_pretty_print = (html) => {
-  const parts = html.split(/(<\/?[^>]+>)/g).map((p) => p.trim()).filter((p) => p);
-  let indent = 0;
-  const lines = [];
-  for (let i = 0; i < parts.length; i++) {
-    const part = parts[i];
-    const nextPart = parts[i + 1];
-    const nextNextPart = parts[i + 2];
-    if (part.startsWith("<")) {
-      if (!part.startsWith("</") && !part.endsWith("/>") && nextPart && !nextPart.startsWith("<") && nextNextPart && nextNextPart.startsWith("</")) {
-        const actualIndent = Math.max(0, indent);
-        lines.push("  ".repeat(actualIndent) + part + nextPart + nextNextPart);
-        i += 2;
-      } else if (part.startsWith("</")) {
-        indent--;
-        const actualIndent = Math.max(0, indent);
-        lines.push("  ".repeat(actualIndent) + part);
-      } else if (part.endsWith("/>") || part.includes(" />")) {
-        const actualIndent = Math.max(0, indent);
-        lines.push("  ".repeat(actualIndent) + part);
-      } else {
-        const actualIndent = Math.max(0, indent);
-        lines.push("  ".repeat(actualIndent) + part);
-        indent++;
+// src/fez/lib/render-wrap.js
+function wrapRender(render, opts = {}, source = "") {
+  const componentName = opts.name || "unknown";
+  return (ctx) => {
+    try {
+      return render(ctx);
+    } catch (e) {
+      if (opts.strict) {
+        throw new Error(
+          `FEZ template runtime error in <${ctx.fezName || componentName}>: ${e.message}`,
+          { cause: e }
+        );
       }
-    } else if (part) {
-      const actualIndent = Math.max(0, indent);
-      lines.push("  ".repeat(actualIndent) + part);
-    }
-  }
-  return lines.join("\n");
-};
-var LOG = (() => {
-  const logs = [];
-  const logTypes = [];
-  let currentIndex = 0;
-  let renderContent = null;
-  const onKeydown = (e) => {
-    if (e.key === "Escape") {
-      const dialog = document.getElementById("dump-dialog");
-      const button = document.getElementById("log-reopen-button");
-      if (dialog) {
-        e.preventDefault();
-        dialog.remove();
-        createLogButton();
-      } else if (button) {
-        e.preventDefault();
-        button.remove();
-        showLogDialog();
+      console.error(`FEZ template runtime error in <${ctx.fezName || componentName}>:`, e.message);
+      if (source) {
+        console.error("Template source:", source.substring(0, 500));
       }
-    } else if (e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === "ArrowUp" || e.key === "ArrowDown") {
-      const dialog = document.getElementById("dump-dialog");
-      if (dialog && logs.length > 0) {
-        e.preventDefault();
-        if (e.key === "ArrowLeft" && currentIndex > 0) {
-          currentIndex--;
-          localStorage.setItem("_LOG_INDEX", currentIndex);
-          renderContent();
-        } else if (e.key === "ArrowRight" && currentIndex < logs.length - 1) {
-          currentIndex++;
-          localStorage.setItem("_LOG_INDEX", currentIndex);
-          renderContent();
-        } else if (e.key === "ArrowUp" && currentIndex > 0) {
-          currentIndex = Math.max(0, currentIndex - 5);
-          localStorage.setItem("_LOG_INDEX", currentIndex);
-          renderContent();
-        } else if (e.key === "ArrowDown" && currentIndex < logs.length - 1) {
-          currentIndex = Math.min(logs.length - 1, currentIndex + 5);
-          localStorage.setItem("_LOG_INDEX", currentIndex);
-          renderContent();
-        }
-      }
+      ctx._fezTemplateError = e;
+      return null;
     }
   };
-  if (typeof document !== "undefined") {
-    document.addEventListener("keydown", onKeydown);
-  }
-  const createLogButton = () => {
-    let btn = document.getElementById("log-reopen-button");
-    if (!btn) {
-      btn = document.body.appendChild(document.createElement("button"));
-      btn.id = "log-reopen-button";
-      btn.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:middle;margin-right:4px"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg>LOG';
-      btn.style.cssText = "position:fixed; top: 10px; right: 10px;padding:10px 20px;background:#ff3333;color:#fff;border:none;cursor:pointer;font:14px/1.4 monospace;z-index:2147483647;border-radius:8px;display:flex;align-items:center;opacity:1;visibility:visible;box-shadow:0 4px 12px rgba(255,51,51,0.3)";
-      btn.onclick = () => {
-        btn.remove();
-        showLogDialog();
-      };
-    }
-  };
-  const showLogDialog = () => {
-    const existingBtn = document.getElementById("log-reopen-button");
-    if (existingBtn) {
-      existingBtn.remove();
-    }
-    let d = document.getElementById("dump-dialog");
-    if (!d) {
-      d = document.body.appendChild(document.createElement("div"));
-      d.id = "dump-dialog";
-      d.style.cssText = "position:fixed; top:20px; left:20px; right:20px; max-height:calc(100vh - 40px);background:#fff; border:1px solid #333; box-shadow:0 0 10px rgba(0,0,0,0.5);padding:20px; overflow:auto; z-index:2147483646; font:13px/1.4 monospace;white-space:pre; display:block; opacity:1; visibility:visible";
-    }
-    const savedIndex = parseInt(localStorage.getItem("_LOG_INDEX"));
-    if (!isNaN(savedIndex) && savedIndex >= 0 && savedIndex < logs.length) {
-      currentIndex = savedIndex;
-    } else {
-      currentIndex = logs.length - 1;
-    }
-    renderContent = () => {
-      const buttons = logs.map((_, i) => {
-        let bgColor = "#f0f0f0";
-        if (i !== currentIndex) {
-          if (logTypes[i] === "object") {
-            bgColor = "#d6e3ef";
-          } else if (logTypes[i] === "array") {
-            bgColor = "#d8d5ef";
-          }
-        }
-        return `<button style="font-size: 14px; font-weight: 400; padding:2px 6px; margin: 0 2px 2px 0;cursor:pointer;background:${i === currentIndex ? "#333" : bgColor};color:${i === currentIndex ? "#fff" : "#000"}" data-index="${i}">${i + 1}</button>`;
-      }).join("");
-      d.innerHTML = '<div style="display:flex;flex-direction:column;height:100%"><div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:10px"><div style="display:flex;flex-wrap:wrap;gap:4px;flex:1;margin-right:10px">' + buttons + '</div><div style="display:flex;gap:4px;flex-shrink:0"><button data-action="clear" style="padding:4px 8px;cursor:pointer">clear all</button><button data-action="close" style="padding:4px 8px;cursor:pointer">&times;</button></div></div><xmp style="font-family:monospace;flex:1;overflow:auto;margin:0;padding:0;color:#000;background:#fff;font-size:14px;line-height:22px">' + logs[currentIndex] + "</xmp></div>";
-      d.querySelector('button[data-action="close"]').onclick = () => {
-        d.remove();
-        createLogButton();
-      };
-      d.querySelector('button[data-action="clear"]').onclick = () => {
-        logs.length = 0;
-        logTypes.length = 0;
-        currentIndex = 0;
-        localStorage.removeItem("_LOG_INDEX");
-        d.remove();
-        const btn = document.getElementById("log-reopen-button");
-        if (btn) {
-          btn.remove();
-        }
-      };
-      d.querySelectorAll("button[data-index]").forEach((btn) => {
-        btn.onclick = () => {
-          currentIndex = parseInt(btn.dataset.index);
-          localStorage.setItem("_LOG_INDEX", currentIndex);
-          renderContent();
-        };
-      });
-    };
-    renderContent();
-  };
-  return (o) => {
-    if (!document.body) {
-      window.requestAnimationFrame(() => LOG(o));
-      return;
-    }
-    let originalType = typeof o;
-    if (o instanceof Node) {
-      if (o.nodeType === Node.TEXT_NODE) {
-        o = o.textContent || String(o);
-      } else {
-        o = log_pretty_print(o.outerHTML);
-      }
-    }
-    if (o === void 0) {
-      o = "undefined";
-    }
-    if (o === null) {
-      o = "null";
-    }
-    if (Array.isArray(o)) {
-      originalType = "array";
-    } else if (typeof o === "object" && o !== null) {
-      originalType = "object";
-    }
-    if (typeof o !== "string") {
-      o = JSON.stringify(
-        o,
-        (key, value) => {
-          if (typeof value === "function") {
-            return String(value);
-          }
-          return value;
-        },
-        2
-      ).replaceAll("<", "&lt;");
-    }
-    o = o.trim();
-    logs.push(o + `
-
-type: ${originalType}`);
-    logTypes.push(originalType);
-    currentIndex = logs.length - 1;
-    localStorage.setItem("_LOG_INDEX", currentIndex);
-    if (document.getElementById("dump-dialog")) {
-      if (renderContent) {
-        renderContent();
-      }
-    } else {
-      showLogDialog();
-    }
-  };
-})();
-if (typeof window !== "undefined" && !window.LOG) {
-  window.LOG = LOG;
-}
-var dump_default = LOG;
-
-// src/fez/utils/highlight_all.js
-var highlightAll = () => {
-  const port = parseInt(window.location.port) || 80;
-  if (!(Fez.DEV === true || port > 2999 && Fez.DEV !== false)) {
-    return;
-  }
-  const existingHighlights = document.querySelectorAll(".fez-highlight-overlay");
-  if (existingHighlights.length > 0) {
-    existingHighlights.forEach((el) => el.remove());
-    return;
-  }
-  const allElements = document.querySelectorAll(".fez");
-  allElements.forEach((el) => {
-    let componentName = null;
-    if (el.classList.contains("fez") && el.fez && el.fez.fezName) {
-      componentName = el.fez.fezName;
-    }
-    if (componentName) {
-      const overlay = document.createElement("div");
-      overlay.className = "fez-highlight-overlay";
-      const rect = el.getBoundingClientRect();
-      const scrollTop = window.pageYOffset || document.documentElement.scrollTop;
-      const scrollLeft = window.pageXOffset || document.documentElement.scrollLeft;
-      overlay.style.cssText = `
-        position: absolute;
-        top: ${rect.top + scrollTop}px;
-        left: ${rect.left + scrollLeft}px;
-        width: ${rect.width}px;
-        height: ${rect.height}px;
-        border: 1px solid red;
-        pointer-events: none;
-        z-index: 9999;
-      `;
-      const label = document.createElement("div");
-      label.textContent = componentName;
-      label.style.cssText = `
-        position: absolute;
-        top: -20px;
-        left: 0;
-        background: red;
-        color: white;
-        padding: 4px 6px 2px 6px;
-        font-size: 14px;
-        font-family: monospace;
-        line-height: 1;
-        white-space: nowrap;
-        cursor: pointer;
-        pointer-events: auto;
-        text-transform: uppercase;
-      `;
-      label.addEventListener("click", (e) => {
-        e.stopPropagation();
-        Fez.dev.dump(el);
-      });
-      overlay.appendChild(label);
-      document.body.appendChild(overlay);
-    }
-  });
-};
-if (typeof document !== "undefined") {
-  document.addEventListener("keydown", (event) => {
-    if ((event.ctrlKey || event.metaKey) && event.key === "e") {
-      if (!event.target?.closest?.("form")) {
-        event.preventDefault();
-        highlightAll();
-      }
-    }
-  });
-}
-var highlight_all_default = highlightAll;
-
-// src/fez/lib/dollar.js
-var HTML = /^\s*</;
-var isStr = (v) => typeof v === "string";
-var isFn = (v) => typeof v === "function";
-var arr = (v) => Array.prototype.slice.call(v);
-var uniq = (a) => [...new Set(a)];
-var hash = (str) => {
-  let h = 2166136261;
-  for (let i = 0; i < str.length; i++) {
-    h ^= str.charCodeAt(i);
-    h = h + ((h << 1) + (h << 4) + (h << 7) + (h << 8) + (h << 24)) >>> 0;
-  }
-  return h.toString(36);
-};
-var onReady = (fn) => document.readyState !== "loading" ? fn() : document.addEventListener("DOMContentLoaded", fn);
-var DISPLAY = {};
-var reveal = (el) => {
-  el.style.display = "";
-  if (getComputedStyle(el).display === "none") {
-    const tag = el.tagName.toLowerCase();
-    if (!DISPLAY[tag]) {
-      const probe = document.createElement(tag);
-      document.body.appendChild(probe);
-      const d = getComputedStyle(probe).display;
-      probe.remove();
-      DISPLAY[tag] = d === "none" ? "block" : d;
-    }
-    el.style.display = DISPLAY[tag];
-  }
-};
-var ONS = Symbol("fez.$.on");
-var evkey = (tok) => {
-  const i = tok.indexOf(".");
-  return i < 0 ? [tok, ""] : [tok.slice(0, i), tok.slice(i + 1)];
-};
-var Dollar = class extends Array {
-};
-var frag = (c) => {
-  if (c instanceof Dollar) {
-    return [...c];
-  }
-  if (c.nodeType) {
-    return [c];
-  }
-  if (isStr(c)) {
-    if (!HTML.test(c)) {
-      return [document.createTextNode(c)];
-    }
-    const t = document.createElement("template");
-    t.innerHTML = c.trim();
-    return arr(t.content.childNodes);
-  }
-  return arr(c);
-};
-var nodes = (sel, ctx) => {
-  if (!sel) {
-    return [];
-  }
-  if (sel instanceof Dollar) {
-    return [...sel];
-  }
-  if (isFn(sel)) {
-    onReady(sel);
-    return [];
-  }
-  if (sel.nodeType || sel === window) {
-    return [sel];
-  }
-  if (isStr(sel)) {
-    return HTML.test(sel) ? frag(sel) : arr((ctx ? $(ctx)[0] : document).querySelectorAll(sel));
-  }
-  return typeof sel.length === "number" ? arr(sel) : [sel];
-};
-var $ = (sel, ctx) => Dollar.from(nodes(sel, ctx));
-var collect = (set2, fn) => $(uniq([].concat(...[...set2].map(fn)).filter(Boolean)));
-var narrow = (set2, sel) => sel ? set2.filter(sel) : set2;
-var insert = (place) => function(c) {
-  return this.each(function(i) {
-    const list = frag(c).map((n2) => i ? n2.cloneNode(true) : n2);
-    this[place](...list);
-  });
-};
-Object.assign(Dollar.prototype, {
-  each(fn) {
-    [...this].forEach((e, i) => fn.call(e, i, e));
-    return this;
-  },
-  map(fn) {
-    return $([...this].map((e, i) => fn.call(e, i, e)));
-  },
-  filter(f) {
-    return $([...this].filter((e, i) => isStr(f) ? e.matches(f) : f.call(e, i, e)));
-  },
-  get(i) {
-    return i === void 0 ? [...this] : this[i < 0 ? this.length + i : i];
-  },
-  eq(i) {
-    return $(this.get(i));
-  },
-  first() {
-    return this.eq(0);
-  },
-  last() {
-    return this.eq(-1);
-  },
-  add(sel) {
-    return $(uniq([...this, ...nodes(sel)]));
-  },
-  not(sel) {
-    return $([...this].filter((e) => isFn(sel) ? !sel(e) : !e.matches(sel)));
-  },
-  is(sel) {
-    return [...this].some((e) => isFn(sel) ? sel(e) : e.matches(sel));
-  },
-  addClass(c) {
-    return this.each(function() {
-      this.classList.add(...c.split(/\s+/).filter(Boolean));
-    });
-  },
-  removeClass(c) {
-    return this.each(function() {
-      this.classList.remove(...c.split(/\s+/).filter(Boolean));
-    });
-  },
-  toggleClass(c, force) {
-    return this.each(function() {
-      c.split(/\s+/).filter(Boolean).forEach((n2) => this.classList.toggle(n2, force));
-    });
-  },
-  hasClass(c) {
-    return [...this].some((e) => e.classList.contains(c));
-  },
-  attr(n2, v) {
-    if (v === void 0 && isStr(n2)) {
-      return this[0]?.getAttribute(n2);
-    }
-    return this.each(function() {
-      if (typeof n2 === "object") {
-        Object.entries(n2).forEach(([k, x]) => this.setAttribute(k, x));
-      } else {
-        this.setAttribute(n2, v);
-      }
-    });
-  },
-  removeAttr(n2) {
-    return this.each(function() {
-      this.removeAttribute(n2);
-    });
-  },
-  prop(n2, v) {
-    return v === void 0 ? this[0]?.[n2] : this.each(function() {
-      this[n2] = v;
-    });
-  },
-  data(n2, v) {
-    return v === void 0 ? this[0]?.dataset[n2] : this.each(function() {
-      this.dataset[n2] = v;
-    });
-  },
-  css(n2, v) {
-    if (typeof n2 === "object") {
-      return this.each(function() {
-        Object.assign(this.style, n2);
-      });
-    }
-    if (v === void 0) {
-      return this[0] && getComputedStyle(this[0])[n2];
-    }
-    return this.each(function() {
-      this.style[n2] = v;
-    });
-  },
-  val(v) {
-    return v === void 0 ? this[0]?.value : this.each(function() {
-      this.value = v;
-    });
-  },
-  html(v) {
-    return v === void 0 ? this[0]?.innerHTML : this.each(function() {
-      this.innerHTML = v;
-    });
-  },
-  text(v) {
-    return v === void 0 ? this[0]?.textContent : this.each(function() {
-      this.textContent = v;
-    });
-  },
-  serialize() {
-    return new URLSearchParams(new FormData(this[0])).toString();
-  },
-  width() {
-    return this[0] ? this[0].getBoundingClientRect().width : 0;
-  },
-  height() {
-    return this[0] ? this[0].getBoundingClientRect().height : 0;
-  },
-  offset() {
-    const r = this[0].getBoundingClientRect();
-    return { top: r.top + window.scrollY, left: r.left + window.scrollX };
-  },
-  scrollTop(v) {
-    return v === void 0 ? this[0]?.scrollTop : this.each(function() {
-      this.scrollTop = v;
-    });
-  },
-  show() {
-    return this.each(function() {
-      reveal(this);
-    });
-  },
-  hide() {
-    return this.each(function() {
-      this.style.display = "none";
-    });
-  },
-  toggle(force) {
-    return this.each(function() {
-      const show = force === void 0 ? getComputedStyle(this).display === "none" : force;
-      if (show) {
-        reveal(this);
-      } else {
-        this.style.display = "none";
-      }
-    });
-  },
-  append: insert("append"),
-  prepend: insert("prepend"),
-  before: insert("before"),
-  after: insert("after"),
-  replaceWith: insert("replaceWith"),
-  appendTo(t) {
-    $(t).append(this);
-    return this;
-  },
-  prependTo(t) {
-    $(t).prepend(this);
-    return this;
-  },
-  clone() {
-    return $([...this].map((e) => e.cloneNode(true)));
-  },
-  empty() {
-    return this.each(function() {
-      this.replaceChildren();
-    });
-  },
-  remove() {
-    return this.each(function() {
-      this.remove();
-    });
-  },
-  find(sel) {
-    return collect(this, (e) => arr(e.querySelectorAll(sel)));
-  },
-  children(sel) {
-    return narrow(
-      collect(this, (e) => arr(e.children)),
-      sel
-    );
-  },
-  closest(sel) {
-    return collect(this, (e) => e.closest(sel));
-  },
-  parent(sel) {
-    return narrow(
-      collect(this, (e) => e.parentElement),
-      sel
-    );
-  },
-  parents(sel) {
-    const ups = (e) => {
-      const out = [];
-      for (let p = e.parentElement; p; p = p.parentElement) {
-        out.push(p);
-      }
-      return out;
-    };
-    return narrow(collect(this, ups), sel);
-  },
-  next(sel) {
-    return narrow(
-      collect(this, (e) => e.nextElementSibling),
-      sel
-    );
-  },
-  prev(sel) {
-    return narrow(
-      collect(this, (e) => e.previousElementSibling),
-      sel
-    );
-  },
-  siblings(sel) {
-    return narrow(
-      collect(this, (e) => arr(e.parentNode.children).filter((c) => c !== e)),
-      sel
-    );
-  },
-  on(type, sel, fn) {
-    const dele = isStr(sel);
-    const cb = dele ? fn : sel;
-    const h = dele ? function(ev) {
-      const t = ev.target.closest?.(sel);
-      if (t && this.contains(t)) {
-        cb.call(t, ev);
-      }
-    } : cb;
-    if (dele) {
-      cb.__fezDelegate = h;
-    }
-    return this.each(function() {
-      const reg = this[ONS] ||= [];
-      type.split(/\s+/).forEach((tok) => {
-        const [ev, ns] = evkey(tok);
-        const key = ns || hash((dele ? sel + "\0" : "") + String(cb));
-        const i = reg.findIndex((e) => e.ev === ev && e.key === key);
-        if (i >= 0) {
-          this.removeEventListener(ev, reg[i].h);
-          reg.splice(i, 1);
-        }
-        reg.push({ ev, key, h });
-        this.addEventListener(ev, h);
-      });
-    });
-  },
-  off(type, fn) {
-    const target = fn && (fn.__fezDelegate || fn);
-    return this.each(function() {
-      const reg = this[ONS] || [];
-      type.split(/\s+/).forEach((tok) => {
-        const [ev, ns] = evkey(tok);
-        if (target && ev) {
-          this.removeEventListener(ev, target);
-        }
-        for (let i = reg.length - 1; i >= 0; i--) {
-          const e = reg[i];
-          if ((!ev || e.ev === ev) && (!ns || e.key === ns) && (!target || e.h === target)) {
-            this.removeEventListener(e.ev, e.h);
-            reg.splice(i, 1);
-          }
-        }
-      });
-    });
-  },
-  one(type, sel, fn) {
-    const dele = isStr(sel);
-    const cb = dele ? fn : sel;
-    return this.each(function() {
-      const node = this;
-      const h = function(ev) {
-        const t = dele ? ev.target.closest?.(sel) : node;
-        if (dele && !(t && node.contains(t))) {
-          return;
-        }
-        type.split(/\s+/).forEach((tok) => node.removeEventListener(evkey(tok)[0], h));
-        cb.call(t, ev);
-      };
-      type.split(/\s+/).forEach((tok) => node.addEventListener(evkey(tok)[0], h));
-    });
-  },
-  trigger(type, detail) {
-    return this.each(function() {
-      this.dispatchEvent(new CustomEvent(type, { bubbles: true, cancelable: true, detail }));
-    });
-  },
-  ready(fn) {
-    onReady(fn);
-    return this;
-  }
-});
-"click focus blur submit change input keydown keyup".split(" ").forEach((ev) => {
-  Dollar.prototype[ev] = function(fn) {
-    if (fn !== void 0) {
-      return this.on(ev, fn);
-    }
-    return this.each(function() {
-      if (isFn(this[ev])) {
-        this[ev]();
-      } else {
-        $(this).trigger(ev);
-      }
-    });
-  };
-});
-$.fn = Dollar.prototype;
-$.ready = onReady;
-function attachDollar(Fez3) {
-  const chain = (req, success) => {
-    req.done = (f) => (req.then((res) => res.ok && f(res.data, res)), req);
-    req.fail = (f) => (req.then((res) => !res.ok && f(res)), req);
-    req.always = (f) => (req.then(f), req);
-    return success ? req.done(success) : req;
-  };
-  $.ajax = (o) => {
-    const { type, success, error, complete, contentType, ...rest } = o;
-    const json = rest.json || contentType === "json" || contentType === "application/json";
-    const req = chain(Fez3.req({ ...rest, method: type || rest.method, json }), success);
-    if (error) {
-      req.fail(error);
-    }
-    if (complete) {
-      req.always(complete);
-    }
-    return req;
-  };
-  const shorthand = (method) => (url, data, success) => {
-    if (isFn(data)) {
-      success = data;
-      data = void 0;
-    }
-    return chain(Fez3.req({ method, url, data }), success);
-  };
-  $.get = shorthand("GET");
-  $.post = shorthand("POST");
-  $.param = Fez3.req.param;
-  Fez3.$ = $;
 }
 
 // src/fez/connect.js
@@ -6447,14 +3776,10 @@ function connect(name, klass) {
   if (precompiled) {
     klass.fezSlotUnwrap = precompiled.slotUnwrap;
     klass.fezSlotLive = precompiled.slotLive;
+    klass.fezDirectives = precompiled.directives ? new Set(precompiled.directives) : null;
     klass.fezHtmlFunc = wrapRender((ctx) => precompiled.render.call(ctx), { name });
   } else if (klass.html) {
-    const slot = slotTemplate(klass.html);
-    klass.fezSlotUnwrap = slot.slotUnwrap;
-    klass.fezSlotLive = slot.slotLive;
-    klass.html = slot.html;
-    let render;
-    klass.fezHtmlFunc = (ctx) => (render ||= createTemplate(klass.html, { name, scope: klass.FEZ_SCOPE }))(ctx);
+    Object.assign(klass, Fez3._.htmlTemplate(klass.html, { name, scope: klass.FEZ_SCOPE }));
   }
   if (klass.css) {
     Fez3.css.global(klass.css, { name });
@@ -6482,9 +3807,6 @@ function connect(name, klass) {
 }
 function ensureFezBase(Fez3, name, klass) {
   if (klass.prototype instanceof FezBase) {
-    if (klass.html) {
-      klass.html = closeCustomTags(klass.html);
-    }
     if (klass.PROPS) {
       Fez3.index.ensure(name).props = klass.PROPS;
     }
@@ -6541,7 +3863,7 @@ function ensureFezBase(Fez3, name, klass) {
   }
   if (instance.HTML) {
     const html = typeof instance.HTML === "function" ? instance.HTML() : instance.HTML;
-    newKlass.html = closeCustomTags(html);
+    newKlass.html = html;
   }
   if (instance.META) {
     newKlass.META = instance.META;
@@ -6604,7 +3926,6 @@ function connectNode(name, node) {
   if (klass.GLOBAL) {
     window[klass.GLOBAL] = fez;
   }
-  fez.$root = $(newNode);
   if (fez.props.id) {
     newNode.setAttribute("id", fez.props.id);
   }
@@ -6661,6 +3982,1535 @@ function connectNode(name, node) {
       fez.onSubmit(fez.formData(e.target));
     });
   }
+}
+
+// src/fez/lib/global-state.js
+var GlobalState = {
+  // Null-prototype: a key named `__proto__` / `constructor` must not touch
+  // Object.prototype or hit inherited members.
+  data: /* @__PURE__ */ Object.create(null),
+  subs: /* @__PURE__ */ new Map(),
+  // key -> Set of { fn, fez? }
+  anySubs: /* @__PURE__ */ new Set(),
+  // Set of fn listening to every key
+  // `writer` is the component behind a this.globalState write (internal),
+  // so its own listener can tell a self-write apart from an outside one
+  set(key, value, writer) {
+    const oldValue = this.data[key];
+    if (oldValue === value) {
+      return;
+    }
+    this.data[key] = value;
+    this.notify(key, value, oldValue, writer);
+  },
+  get(key) {
+    return this.data[key];
+  },
+  delete(key) {
+    if (!Object.hasOwn(this.data, key)) {
+      return;
+    }
+    const oldValue = this.data[key];
+    delete this.data[key];
+    this.notify(key, void 0, oldValue);
+  },
+  notify(key, value, oldValue, writer) {
+    Fez._.consoleLog(`Global state change for ${key}: ${value} (from ${oldValue})`);
+    const subs = this.subs.get(key);
+    if (subs) {
+      for (const sub of subs) {
+        if (sub.fez?._destroyed) {
+          subs.delete(sub);
+          continue;
+        }
+        try {
+          sub.fn(value, oldValue, key, writer);
+        } catch (error) {
+          console.error(`Error in subscriber for key ${key}:`, error);
+        }
+      }
+    }
+    for (const fn of this.anySubs) {
+      try {
+        fn(value, oldValue, key);
+      } catch (error) {
+        console.error("Error in global subscriber:", error);
+      }
+    }
+  },
+  addSub(key, sub) {
+    if (!this.subs.has(key)) {
+      this.subs.set(key, /* @__PURE__ */ new Set());
+    }
+    this.subs.get(key).add(sub);
+    return () => {
+      const subs = this.subs.get(key);
+      if (!subs) {
+        return;
+      }
+      subs.delete(sub);
+      if (subs.size === 0) {
+        this.subs.delete(key);
+      }
+    };
+  },
+  // Subscribe to state changes, returns unsubscribe function
+  //   Fez.state.subscribe(func)      - listen to all changes
+  //   Fez.state.subscribe(key, func) - listen to specific key changes
+  subscribe(keyOrFunc, func) {
+    if (typeof keyOrFunc === "function") {
+      this.anySubs.add(keyOrFunc);
+      return () => this.anySubs.delete(keyOrFunc);
+    }
+    if (typeof func !== "function") {
+      console.error(`Fez.state.subscribe("${keyOrFunc}") expects a function`);
+      return () => {
+      };
+    }
+    return this.addSub(keyOrFunc, { fn: func });
+  },
+  // Execute function for each connected component listening to a key
+  forEach(key, func) {
+    const subs = this.subs.get(key);
+    if (!subs) {
+      return;
+    }
+    for (const sub of subs) {
+      if (!sub.fez) {
+        continue;
+      }
+      if (sub.fez._destroyed) {
+        subs.delete(sub);
+      } else if (sub.fez.isConnected) {
+        func(sub.fez);
+      }
+    }
+  },
+  createProxy(component) {
+    const keys = /* @__PURE__ */ new Map();
+    component.addOnDestroy(() => {
+      keys.forEach((unsub) => unsub());
+      keys.clear();
+    });
+    const listen = (key) => {
+      if (keys.has(key)) {
+        return;
+      }
+      const fn = (value, oldValue, _key, writer) => {
+        component.onGlobalStateChange(key, value, oldValue);
+        const reads = component._fezGlobalReads;
+        const rendered = !reads || component._fezGlobalReadsAll || reads.has(key);
+        const selfWrite = writer === component && component._fezSilent;
+        if (rendered && !selfWrite) {
+          component.fezScheduleRender();
+        }
+      };
+      keys.set(key, this.addSub(key, { fn, fez: component }));
+    };
+    return new Proxy(
+      {},
+      {
+        get: (_, key) => {
+          if (typeof key === "symbol") {
+            return void 0;
+          }
+          listen(key);
+          if (component._isRendering) {
+            component._fezGlobalReads?.add(key);
+          }
+          return this.data[key];
+        },
+        set: (_, key, value) => {
+          if (typeof key !== "symbol") {
+            this.set(key, value, component);
+          }
+          return true;
+        },
+        deleteProperty: (_, key) => {
+          if (typeof key !== "symbol") {
+            this.delete(key);
+          }
+          return true;
+        },
+        has: (_, key) => typeof key !== "symbol" && key in this.data,
+        // Object.keys / {@json globalState}: every key, all of them read
+        ownKeys: () => {
+          const all = Object.keys(this.data);
+          all.forEach(listen);
+          if (component._isRendering) {
+            component._fezGlobalReadsAll = true;
+          }
+          return all;
+        },
+        getOwnPropertyDescriptor: (_, key) => typeof key !== "symbol" && key in this.data ? { value: this.data[key], enumerable: true, configurable: true, writable: true } : void 0
+      }
+    );
+  }
+};
+var global_state_default = GlobalState;
+
+// src/fez/lib/localstorage.js
+var storage = () => globalThis.localStorage;
+function set(key, value) {
+  try {
+    if (value === void 0) {
+      storage().removeItem(key);
+      return;
+    }
+    storage().setItem(key, JSON.stringify(value));
+  } catch (e) {
+    console.error(`Fez localStorage: Failed to set "${key}"`, e);
+  }
+}
+function get(key, defaultValue = null) {
+  try {
+    const item = storage().getItem(key);
+    if (item === null) {
+      return defaultValue;
+    }
+    return JSON.parse(item);
+  } catch (e) {
+    console.error(`Fez localStorage: Failed to get "${key}"`, e);
+    return defaultValue;
+  }
+}
+function remove(key) {
+  try {
+    storage().removeItem(key);
+  } catch (e) {
+    console.error(`Fez localStorage: Failed to remove "${key}"`, e);
+  }
+}
+function clear() {
+  try {
+    storage().clear();
+  } catch (e) {
+    console.error("Fez localStorage: Failed to clear", e);
+  }
+}
+var localstorage_default = { set, get, remove, clear };
+
+// src/fez/lib/await-helper.js
+function awaitHelper(component, awaitId, promiseOrValue, hasCatch = false) {
+  component._awaitStates ||= /* @__PURE__ */ new Map();
+  if (!component._awaitStatesCleanupAdded) {
+    component._awaitStatesCleanupAdded = true;
+    component.addOnDestroy?.(() => {
+      component._awaitStates = null;
+    });
+  }
+  const existing = component._awaitStates.get(awaitId);
+  if (!promiseOrValue || typeof promiseOrValue.then !== "function") {
+    return { status: "resolved", value: promiseOrValue, error: null };
+  }
+  if (existing && existing.promise === promiseOrValue) {
+    existing.justSettled = false;
+    return existing;
+  }
+  const loops = existing?.justSettled ? existing.loops + 1 : 0;
+  if (loops >= 3) {
+    if (!existing.reported) {
+      existing.reported = true;
+      component.fezError?.(
+        "await",
+        "{#await} gets a new promise on every render - assign it to state once (this.state.data = fetchData()) and await state.data"
+      );
+    }
+    return existing;
+  }
+  const state = { status: "pending", value: null, error: null, promise: promiseOrValue, loops };
+  component._awaitStates.set(awaitId, state);
+  const settle = (status, key, result) => {
+    const current = component._awaitStates?.get(awaitId);
+    if (current?.promise !== promiseOrValue) {
+      return;
+    }
+    current.status = status;
+    current[key] = result;
+    current.justSettled = true;
+    if (status === "rejected" && !hasCatch) {
+      component.fezError?.(
+        "await",
+        `{#await} rejected and has no {:catch}: ${result?.message || result}`,
+        result instanceof Error ? result : void 0
+      );
+    }
+    component.fezScheduleRender?.();
+  };
+  promiseOrValue.then(
+    (value) => settle("resolved", "value", value),
+    (error) => settle("rejected", "error", error)
+  );
+  return state;
+}
+
+// src/fez/lib/index.js
+init_evaluate();
+function createDomNode(html) {
+  const node = document.createElement("div");
+  node.innerHTML = html;
+  return node;
+}
+var ENTRY_PREFIX = "_entry_";
+var reservedNames = /* @__PURE__ */ new Set();
+var entryKey = (name) => name;
+var index = {
+  // Component entries stored directly: index['ui-btn'] = { class, meta, ... }
+  /**
+   * Get or create entry for component
+   * @param {string} name - Component name
+   * @returns {{ class: Function|null, meta: Object|null, demo: string|null, info: string|null, source: string|null }}
+   */
+  ensure(name) {
+    const key = entryKey(name);
+    if (!this[key] || typeof this[key] !== "object" || !("class" in this[key])) {
+      this[key] = {
+        class: null,
+        meta: null,
+        demo: null,
+        info: null,
+        source: null
+      };
+    }
+    return this[key];
+  },
+  /**
+   * Get component data with DOM nodes for demo/info
+   * @param {string} name - Component name
+   * @returns {{ class: Function|null, meta: Object|null, demo: HTMLDivElement|null, info: HTMLDivElement|null, source: string|null }}
+   */
+  get(name) {
+    const entry = this[entryKey(name)];
+    if (!entry || typeof entry !== "object" || !("class" in entry)) {
+      return { class: null, meta: null, demo: null, info: null, source: null };
+    }
+    return {
+      class: entry.class,
+      meta: entry.meta,
+      source: entry.source,
+      demo: entry.demo ? createDomNode(entry.demo) : null,
+      info: entry.info ? createDomNode(entry.info) : null
+    };
+  },
+  /**
+   * Apply demo to element and execute scripts
+   * Scripts are executed first to define data/variables, then DOM is injected
+   * @param {string} name - Component name
+   * @param {HTMLElement} target - Target element to render into
+   * @returns {boolean} - True if demo was found and applied
+   */
+  apply(name, target) {
+    const entry = this[entryKey(name)];
+    if (!entry?.demo || !target) {
+      return false;
+    }
+    const tempDiv = document.createElement("div");
+    tempDiv.innerHTML = entry.demo;
+    tempDiv.querySelectorAll(":scope > script").forEach((script) => {
+      const content = script.textContent;
+      if (content.trim()) {
+        try {
+          evaluate("a demo script", content)();
+        } catch (e) {
+          console.error(`Fez.index.apply("${name}") script error:`, e.message);
+        }
+      }
+      script.remove();
+    });
+    target.innerHTML = tempDiv.innerHTML;
+    return true;
+  },
+  /**
+   * Get all registered component names
+   * @returns {string[]}
+   */
+  names() {
+    return Object.keys(this).filter((k) => typeof this[k] === "object" && this[k] !== null && "class" in this[k]).map((k) => k.startsWith(ENTRY_PREFIX) ? k.slice(ENTRY_PREFIX.length) : k);
+  },
+  /**
+   * Get names of components that have demos
+   * @returns {string[]}
+   */
+  withDemo() {
+    return this.names().filter((name) => this[entryKey(name)].demo);
+  },
+  /**
+   * Get all components as object with DOM nodes
+   * @returns {Object} Object with component names as keys
+   */
+  all() {
+    const result = {};
+    for (const name of this.names()) {
+      result[name] = this.get(name);
+    }
+    return result;
+  },
+  /**
+   * Print registered components to console
+   */
+  info() {
+    console.log("Fez components:", this.names());
+  }
+};
+reservedNames = new Set(Object.keys(index).filter((k) => typeof index[k] === "function"));
+entryKey = (name) => reservedNames.has(name) ? ENTRY_PREFIX + name : name;
+var lib_default = index;
+
+// package.json
+var version = "4.3.5";
+
+// src/fez/lib/utility.js
+init_evaluate();
+init_request();
+function appendHeadHtml(html) {
+  const container = document.createElement("div");
+  container.innerHTML = html;
+  for (const node of Array.from(container.children)) {
+    if (node.tagName !== "SCRIPT") {
+      document.head.appendChild(node);
+      continue;
+    }
+    const script = document.createElement("script");
+    for (const attr of node.attributes) {
+      script.setAttribute(attr.name, attr.value);
+    }
+    script.type ||= "text/javascript";
+    if (node.src) {
+      document.head.appendChild(script);
+    } else if (script.type.includes("javascript") || script.type === "module") {
+      const nonce = globalThis.Fez?.nonce();
+      if (nonce) {
+        script.nonce = nonce;
+      }
+      script.textContent = node.textContent;
+      document.head.appendChild(script);
+    }
+  }
+}
+var utility_default = (Fez3) => {
+  const util = Fez3.util = {};
+  Fez3._ = {};
+  Fez3.nonce = () => {
+    if (Fez3._.nonce === void 0 && typeof document !== "undefined") {
+      Fez3._.nonce = document.querySelector("script[nonce]")?.nonce || void 0;
+    }
+    return Fez3._.nonce || "";
+  };
+  Fez3._.runScript = (code) => {
+    const script = document.createElement("script");
+    if (Fez3.nonce()) {
+      script.nonce = Fez3.nonce();
+    }
+    script.textContent = `(function () {
+${code}
+})();`;
+    document.head.appendChild(script);
+    script.remove();
+  };
+  Fez3.head = (config, callback) => {
+    if (typeof config === "string") {
+      appendHeadHtml(config);
+      return;
+    }
+    if (config.nodeName) {
+      if (config.nodeName === "SCRIPT") {
+        Fez3.head({ script: config.innerText });
+        config.remove();
+      } else {
+        config.querySelectorAll("script").forEach((n2) => Fez3.head(n2));
+        config.querySelectorAll("template[fez], xmp[fez], script[fez]").forEach((n2) => Fez3.compile(n2));
+      }
+      return;
+    }
+    if (typeof config !== "object" || config === null) {
+      throw new Error("head requires an object parameter");
+    }
+    let src, elementType;
+    const attributes = {};
+    if (config.fez) {
+      const fezPath = config.fez;
+      if (fezPath.endsWith(".txt")) {
+        loadText(fezPath).then((content) => {
+          const basePath = fezPath.substring(0, fezPath.lastIndexOf("/") + 1);
+          const lines = content.split("\n").map((line) => line.trim()).filter((line) => line && !line.startsWith("#"));
+          const loads = lines.map((line) => {
+            const path = line.endsWith(".fez") ? line : line + ".fez";
+            const componentPath = path.startsWith("/") ? path : basePath + path;
+            const name2 = Fez3._.nameFromPath(componentPath);
+            return loadText(componentPath).then((componentContent) => Fez3.compile(name2, componentContent)).catch(
+              (error) => Fez3.onError("compile", `Load error for "${componentPath}": ${error.message}`)
+            );
+          });
+          Promise.all(loads).then(() => {
+            if (callback) {
+              callback();
+            }
+          });
+        }).catch((error) => {
+          Fez3.onError("compile", `Load error for "${fezPath}": ${error.message}`);
+          if (callback) {
+            callback(error);
+          }
+        });
+        return;
+      }
+      const name = Fez3._.nameFromPath(fezPath);
+      loadText(fezPath).then((content) => {
+        Fez3.compile(name, content);
+        if (callback) {
+          callback();
+        }
+      }).catch((error) => {
+        Fez3.onError("compile", `Load error for "${fezPath}": ${error.message}`);
+        if (callback) {
+          callback(error);
+        }
+      });
+      return;
+    }
+    if (config.script) {
+      if (config.script.includes("import ")) {
+        const blobUrl = URL.createObjectURL(new Blob([config.script], { type: "text/javascript" }));
+        import(
+          /* webpackIgnore: true */
+          blobUrl
+        ).then(() => {
+          URL.revokeObjectURL(blobUrl);
+          if (callback) {
+            callback(null);
+          }
+        }).catch((error) => {
+          URL.revokeObjectURL(blobUrl);
+          if (callback) {
+            callback(error);
+          }
+        });
+      } else {
+        Fez3._.runScript(config.script);
+        if (callback) {
+          callback();
+        }
+      }
+      return;
+    } else if (config.js) {
+      src = config.js;
+      elementType = "script";
+      for (const [key, value] of Object.entries(config)) {
+        if (key !== "js" && key !== "module") {
+          attributes[key] = value;
+        }
+      }
+      if (config.module) {
+        attributes.type = "module";
+      }
+    } else if (config.css) {
+      src = config.css;
+      elementType = "link";
+      attributes.rel = "stylesheet";
+      for (const [key, value] of Object.entries(config)) {
+        if (key !== "css") {
+          attributes[key] = value;
+        }
+      }
+    } else {
+      throw new Error('head requires either "script", "js" or "css" property');
+    }
+    const assignModule = () => {
+      if (config.module && elementType === "script") {
+        import(src).then((module) => {
+          window[config.module] = module.default || module[config.module] || module;
+        }).catch((error) => {
+          console.error(`Error importing module ${config.module}:`, error);
+        });
+      }
+    };
+    const attrName = elementType === "link" ? "href" : "src";
+    const existingNode = Array.from(document.querySelectorAll(elementType)).find(
+      (n2) => n2.getAttribute(attrName) === src || n2[attrName] === src
+    );
+    if (existingNode) {
+      assignModule();
+      if (callback) {
+        callback();
+      }
+      return existingNode;
+    }
+    const element = document.createElement(elementType);
+    if (elementType === "link") {
+      element.href = src;
+    } else {
+      element.src = src;
+    }
+    for (const [key, value] of Object.entries(attributes)) {
+      element.setAttribute(key, value);
+    }
+    if (callback || config.module) {
+      element.onload = () => {
+        assignModule();
+        if (callback) {
+          callback();
+        }
+      };
+    }
+    document.head.appendChild(element);
+    return element;
+  };
+  Fez3.req = request;
+  util.darkenColor = (color, percent = 20) => {
+    const num2 = parseInt(color.replace("#", ""), 16);
+    const amt = Math.round(2.55 * percent);
+    const R = (num2 >> 16) - amt;
+    const G = (num2 >> 8 & 255) - amt;
+    const B = (num2 & 255) - amt;
+    return "#" + (16777216 + (R < 255 ? R < 1 ? 0 : R : 255) * 65536 + (G < 255 ? G < 1 ? 0 : G : 255) * 256 + (B < 255 ? B < 1 ? 0 : B : 255)).toString(16).slice(1);
+  };
+  util.lightenColor = (color, percent = 20) => {
+    const num2 = parseInt(color.replace("#", ""), 16);
+    const amt = Math.round(2.55 * percent);
+    const R = (num2 >> 16) + amt;
+    const G = (num2 >> 8 & 255) + amt;
+    const B = (num2 & 255) + amt;
+    return "#" + (16777216 + (R < 255 ? R < 1 ? 0 : R : 255) * 65536 + (G < 255 ? G < 1 ? 0 : G : 255) * 256 + (B < 255 ? B < 1 ? 0 : B : 255)).toString(16).slice(1);
+  };
+  util.htmlEscape = (text) => {
+    if (text == null) {
+      return "";
+    }
+    return String(text).replaceAll("&", "&amp;").replaceAll("'", "&apos;").replaceAll('"', "&quot;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+  };
+  util.htmlAttr = (name, value) => htmlAttr(name, value, util.htmlEscape);
+  util.styleProp = styleProp;
+  util.jsEscape = (value) => {
+    if (value == null) {
+      return "";
+    }
+    return JSON.stringify(String(value)).slice(1, -1).replace(/['`$]/g, "\\$&");
+  };
+  Fez3._.domRoot = (data, name = "div") => {
+    if (data instanceof Node) {
+      return data;
+    } else {
+      const root = document.createElement(name);
+      root.innerHTML = data;
+      return root;
+    }
+  };
+  util.activateNode = (node, klass = "active") => {
+    if (!node || !node.parentElement) {
+      return;
+    }
+    Array.from(node.parentElement.children).forEach((child) => {
+      child.classList.remove(klass);
+    });
+    node.classList.add(klass);
+  };
+  util.isTrue = (val) => {
+    return ["1", "true", "on"].includes(String(val).toLowerCase());
+  };
+  util.uid = /* @__PURE__ */ (() => {
+    let seq = 111;
+    return () => "fez_uid_" + (++seq).toString(32);
+  })();
+  Fez3._.POINTER_SEQ = 0;
+  Fez3._.POINTER = {};
+  Fez3._.POINTER_CREATED = {};
+  Fez3.pointer = (func, opts = {}) => {
+    if (typeof func === "function") {
+      const uid = ++Fez3._.POINTER_SEQ;
+      if (opts.persist) {
+        Fez3._.POINTER[uid] = func;
+      } else {
+        Fez3._.POINTER_CREATED[uid] = Date.now();
+        Fez3._.POINTER[uid] = (...args) => {
+          const result = func(...args);
+          delete Fez3._.POINTER[uid];
+          delete Fez3._.POINTER_CREATED[uid];
+          return result;
+        };
+      }
+      return `Fez._.POINTER[${uid}]`;
+    }
+  };
+  Fez3._.sweepPointers = () => {
+    const cutoff = Date.now() - 5 * 60 * 1e3;
+    for (const uid of Object.keys(Fez3._.POINTER_CREATED)) {
+      if (Fez3._.POINTER_CREATED[uid] < cutoff) {
+        delete Fez3._.POINTER[uid];
+        delete Fez3._.POINTER_CREATED[uid];
+      }
+    }
+  };
+  if (typeof document !== "undefined") {
+    setInterval(Fez3._.sweepPointers, 60 * 1e3);
+  }
+  Fez3.getFunction = (pointer) => {
+    if (!pointer) {
+      return () => {
+      };
+    } else if (typeof pointer === "function") {
+      return pointer;
+    } else if (typeof pointer === "string") {
+      const arrowFuncPattern = /^\s*(?:async\s*)?(?:\([^)]*\)|\w+)\s*=>/;
+      const functionPattern = /^\s*function\s*\(/;
+      if (arrowFuncPattern.test(pointer) || functionPattern.test(pointer)) {
+        return evaluate("Fez.getFunction(string)", "return " + pointer)();
+      } else if (pointer.includes(".") && !pointer.includes("(")) {
+        return evaluate("Fez.getFunction(string)", `return function() { return ${pointer}(); }`);
+      } else {
+        return evaluate("Fez.getFunction(string)", pointer);
+      }
+    }
+    return () => {
+    };
+  };
+  util.onReady = (callback) => {
+    if (typeof document === "undefined") {
+      callback();
+    } else if (document.readyState === "loading") {
+      document.addEventListener(
+        "DOMContentLoaded",
+        () => {
+          callback();
+        },
+        { once: true }
+      );
+    } else {
+      callback();
+    }
+  };
+  util.fnv1 = (str) => {
+    let hash2 = 2166136261;
+    for (let i = 0; i < str.length; i++) {
+      hash2 ^= str.charCodeAt(i);
+      hash2 = Math.imul(hash2, 16777619) >>> 0;
+    }
+    return hash2.toString(36);
+  };
+  Fez3._.nameFromPath = (url) => {
+    const clean = String(url).split(/[?#]/)[0];
+    const base = clean.split("/").pop() || "";
+    return base.replace(/\.[^.]*$/, "");
+  };
+  util.untilTrue = (func, pingRate) => {
+    pingRate ||= 200;
+    if (!func()) {
+      setTimeout(() => {
+        util.untilTrue(func, pingRate);
+      }, pingRate);
+    }
+  };
+  const DEFAULT_THROTTLE_DELAY = 200;
+  util.throttle = (func, delay = DEFAULT_THROTTLE_DELAY) => {
+    let lastRun = 0;
+    let timeout;
+    return function(...args) {
+      const now = Date.now();
+      if (now - lastRun >= delay) {
+        func.apply(this, args);
+        lastRun = now;
+      } else {
+        clearTimeout(timeout);
+        timeout = setTimeout(
+          () => {
+            func.apply(this, args);
+            lastRun = Date.now();
+          },
+          delay - (now - lastRun)
+        );
+      }
+    };
+  };
+  util.isTruthy = (v) => {
+    if (Array.isArray(v)) {
+      return v.length > 0;
+    }
+    if (v && typeof v === "object") {
+      return Object.keys(v).length > 0;
+    }
+    return !!v;
+  };
+  util.toPairs = (c) => {
+    if (Array.isArray(c)) {
+      return c.map((v, i) => [v, i]);
+    }
+    if (c && typeof c === "object") {
+      return Object.entries(c);
+    }
+    return [];
+  };
+  Fez3.tag = (tag, opts = {}, html = "") => {
+    const json = encodeURIComponent(JSON.stringify(opts));
+    return `<${tag} data-props="${json}">${html}</${tag}>`;
+  };
+  util.typeof = (data) => {
+    if (data === null || data === void 0) {
+      return "u";
+    }
+    if (Array.isArray(data)) {
+      return "a";
+    }
+    const t = typeof data;
+    if (t === "function") {
+      return "f";
+    }
+    if (t === "string") {
+      return "s";
+    }
+    if (t === "number") {
+      return Number.isInteger(data) ? "i" : "n";
+    }
+    if (t === "object") {
+      return "o";
+    }
+    return t[0];
+  };
+};
+
+// src/fez/utils/css_mixin.js
+var CssMixins = {};
+var escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+var declRe = (key) => new RegExp(`(^|[\\s{;])(?::|@include\\s+)${escapeRe(key)}\\s*;`, "g");
+var blockRe = (key) => new RegExp(`(^|[\\s{;])(?::|@include\\s+)${escapeRe(key)}(?=\\s+\\{)`, "g");
+var css_mixin_default = (Fez3) => {
+  Fez3.css.mixin = (name, content) => {
+    if (content !== void 0) {
+      CssMixins[name] = { body: content, decl: declRe(name), block: blockRe(name) };
+      return;
+    }
+    for (const [key, mixin] of Object.entries(CssMixins)) {
+      if (!name.includes(key)) {
+        continue;
+      }
+      name = name.replace(mixin.decl, (_, lead) => `${lead}${mixin.body.replace(/;\s*$/, "")};`);
+      name = name.replace(mixin.block, (_, lead) => `${lead}${mixin.body}`);
+    }
+    return name;
+  };
+  Fez3.css.mixin("mobile", "@media (max-width: 767px)");
+  Fez3.css.mixin("tablet", "@media (min-width: 768px) and (max-width: 1023px)");
+  Fez3.css.mixin("desktop", "@media (min-width:  1200px)");
+  Fez3.css.mixin("dark", "&:where(.dark, .dark *)");
+};
+
+// src/fez/root.js
+var Fez2 = (name, klass) => {
+  if (typeof name === "number") {
+    const fez = Fez2._.instances.get(name);
+    if (fez) {
+      return fez;
+    }
+    Fez2.onError(
+      "lookup",
+      `Instance with UID "${name}" not found. Component may have been destroyed or never created.`,
+      { uid: name }
+    );
+    return;
+  }
+  if (!name) {
+    Fez2.onError(
+      "lookup",
+      "Fez() called without arguments. Expected component name, UID, or DOM node."
+    );
+    return;
+  }
+  if (klass) {
+    const source = typeof klass === "function" ? klass.toString() : "";
+    const isPureFn = typeof klass === "function" && !/^\s*class/.test(source) && (!klass.prototype || !/\b(this|new)\b/.test(source));
+    if (isPureFn) {
+      const list = Array.from(document.querySelectorAll(`.fez.${name}-fez`)).map((n2) => n2.fez).filter(Boolean);
+      list.forEach((fez) => klass(fez));
+      return list;
+    }
+    if (typeof klass !== "function") {
+      return Fez2.find(klass, name);
+    }
+    return connect(name, klass);
+  }
+  const node = name.nodeName ? name.closest(".fez") : document.querySelector(name.includes("#") ? name : `.fez.${name}-fez`);
+  if (!node) {
+    Fez2.onError(
+      "lookup",
+      `Component "${name}" not found in DOM. Ensure the component is defined and rendered.`,
+      { componentName: name }
+    );
+    return;
+  }
+  if (!node.fez) {
+    Fez2.onError(
+      "lookup",
+      `DOM node "${name}" exists but has no Fez instance attached. Component may not be initialized yet.`,
+      { node, tagName: name }
+    );
+    return;
+  }
+  return node.fez;
+};
+Fez2.WINDOW_EVENTS = WINDOW_EVENTS;
+Fez2.version = version;
+Fez2.index = lib_default;
+Fez2.find = (onode, name) => {
+  let node = typeof onode === "string" ? document.body.querySelector(onode) : onode;
+  if (node?.root && node.UID) {
+    node = node.root;
+  } else if (node?.jquery || Array.isArray(node)) {
+    node = node[0];
+  }
+  if (!node?.closest) {
+    return;
+  }
+  const selector = name ? `.fez.${name}-fez` : ".fez";
+  const closestNode = node.closest(selector);
+  if (closestNode?.fez) {
+    return closestNode.fez;
+  }
+  Fez2.onError("find", `Node connector not found. Selector: "${selector}", node: ${onode}`, {
+    original: onode,
+    resolved: node,
+    selector
+  });
+};
+Fez2.css = (text) => {
+  const name = cssHash(text);
+  injectCss(flattenCss(`.${name} { ${text} }`));
+  return name;
+};
+Fez2.css.extract = extractCss;
+Fez2.css.scoped = typeof CSSScopeRule !== "undefined" && !/Version\/26\.[0-3]\b|OS 26_[0-3]\b/.test(globalThis.navigator?.userAgent || "");
+Fez2.css.global = (cssClass, opts = {}) => {
+  if (typeof cssClass === "function") {
+    cssClass = cssClass();
+  }
+  let text = cssClass;
+  if (opts.wrap) {
+    text = `:fez { ${text} }`;
+  }
+  text = Fez2.css.mixin(text);
+  if (opts.name) {
+    text = text.replace(/:fez\b/g, `.fez.${opts.name}-fez`);
+  }
+  return injectCss(flattenCss(text, { scope: Fez2.css.scoped ? opts.name : null }));
+};
+attachMorph(Fez2);
+Fez2.subscribe = subscribe;
+Fez2.publish = publish;
+Fez2.localStorage = localstorage_default;
+Fez2.transitions = transitions;
+Fez2.onError = (kind, message, context) => {
+  let componentName = context?.componentName || context?.name;
+  if (!componentName && typeof message === "string") {
+    const match = message.match(/<([^>]+)>/);
+    if (match) {
+      componentName = match[1];
+    }
+  }
+  const prefix = componentName ? ` [${componentName}]` : "";
+  const errorMsg = typeof message === "string" ? message : message?.message || String(message);
+  const fullMessage = `Fez ${kind}:${prefix} ${errorMsg}`;
+  if (context && Fez2.LOG) {
+    console.error(fullMessage, context);
+  } else {
+    console.error(fullMessage);
+  }
+  const error = message instanceof Error ? message : context?.error;
+  if (error instanceof Error && error.stack) {
+    console.error(error.stack);
+  }
+  return fullMessage;
+};
+utility_default(Fez2);
+css_mixin_default(Fez2);
+Fez2.state = global_state_default;
+Fez2.util.animateSize = animateSize;
+Fez2._.fezAwait = awaitHelper;
+var needsCompiler = (what) => Fez2.onError(
+  "compile",
+  `${what} needs the runtime compiler: import '@dinoreic/fez/compiler' or precompile it with the bundler plugin`
+);
+Fez2.compile = () => needsCompiler("Fez.compile");
+Fez2._.createTemplate = () => {
+  needsCompiler("A string template");
+  return () => "";
+};
+Fez2._.htmlTemplate = (html, { name }) => {
+  needsCompiler(`The string template of <${name}>`);
+  return {};
+};
+Fez2._.instanceCount = 0;
+Fez2._.instances = /* @__PURE__ */ new Map();
+Fez2._.consoleError = (text, show) => {
+  text = `Fez: ${text}`;
+  console.error(text);
+  if (show) {
+    return `<span style="border: 1px solid red; font-size: 14px; padding: 3px 7px; background: #fee; border-radius: 4px;">${text}</span>`;
+  }
+};
+Fez2._.consoleLog = (text) => {
+  if (Fez2.LOG) {
+    console.log(`Fez: ${String(text).substring(0, 180)}`);
+  }
+};
+Fez2.util.onReady(() => Fez2._.consoleLog("Fez.LOG === true, logging enabled."));
+var root_default = Fez2;
+
+// src/fez-core.js
+var hasDOM = typeof window !== "undefined" && typeof document !== "undefined";
+var fezPrimary = hasDOM && !window.Fez;
+if (fezPrimary) {
+  window.FezBase = FezBase;
+  window.Fez = root_default;
+  root_default._.nonce = document.currentScript?.nonce || void 0;
+  root_default._.primary = true;
+  Promise.resolve().then(() => init_defaults());
+}
+var observer = !hasDOM ? null : new MutationObserver((mutations) => {
+  for (const { addedNodes, removedNodes } of mutations) {
+    addedNodes.forEach((node) => {
+      if (node.nodeType !== 1) {
+        return;
+      }
+      if (node.matches?.("template[fez], xmp[fez], script[fez]")) {
+        root_default.compile(node);
+        node.remove();
+      }
+      node.querySelectorAll?.("template[fez], xmp[fez], script[fez]").forEach((tpl) => {
+        root_default.compile(tpl);
+        tpl.remove();
+      });
+    });
+    removedNodes.forEach((node) => {
+      if (node.nodeType !== 1) {
+        return;
+      }
+      const cleanup = (el) => {
+        if (el.fez && !el.fez._destroyed) {
+          queueMicrotask(() => {
+            if (!el.isConnected && el.fez && !el.fez._destroyed) {
+              el.fez.fezOnDestroy();
+            }
+          });
+        }
+      };
+      cleanup(node);
+      node.querySelectorAll?.(".fez")?.forEach(cleanup);
+    });
+  }
+});
+if (fezPrimary) {
+  observer.observe(document.documentElement, {
+    childList: true,
+    subtree: true
+  });
+}
+var fez_core_default = root_default;
+
+// src/fez/lib/template-compiler-lib.js
+var JS_GLOBALS = /* @__PURE__ */ new Set([
+  "console",
+  "window",
+  "document",
+  "globalThis",
+  "Math",
+  "JSON",
+  "Date",
+  "Array",
+  "Object",
+  "String",
+  "Number",
+  "Boolean",
+  "RegExp",
+  "Error",
+  "TypeError",
+  "RangeError",
+  "Promise",
+  "Map",
+  "Set",
+  "WeakMap",
+  "WeakSet",
+  "Symbol",
+  "Intl",
+  "URL",
+  "URLSearchParams",
+  "FormData",
+  "Blob",
+  "CustomEvent",
+  "localStorage",
+  "parseInt",
+  "parseFloat",
+  "isNaN",
+  "isFinite",
+  "encodeURIComponent",
+  "decodeURIComponent",
+  "encodeURI",
+  "decodeURI",
+  "structuredClone",
+  "queueMicrotask",
+  "requestAnimationFrame",
+  "cancelAnimationFrame",
+  "setTimeout",
+  "setInterval",
+  "clearTimeout",
+  "clearInterval",
+  "alert",
+  "confirm",
+  "prompt",
+  "fetch",
+  "event",
+  "Fez",
+  "fez"
+]);
+var JS_KEYWORDS = /* @__PURE__ */ new Set([
+  "if",
+  "for",
+  "while",
+  "switch",
+  "catch",
+  "return",
+  "typeof",
+  "function",
+  "new",
+  "delete",
+  "void",
+  "do",
+  "else",
+  "in",
+  "of",
+  "instanceof"
+]);
+var COMPONENT_NAMES = /* @__PURE__ */ new Set(["state", "props", "globalState"]);
+function mapIdentifiers(code, fn) {
+  let out = "";
+  let i = 0;
+  while (i < code.length) {
+    const ch = code[i];
+    if (ch === '"' || ch === "'" || ch === "`") {
+      let j = i + 1;
+      while (j < code.length && code[j] !== ch) {
+        j += code[j] === "\\" ? 2 : 1;
+      }
+      out += code.slice(i, j + 1);
+      i = j + 1;
+    } else if (/[0-9]/.test(ch)) {
+      let j = i + 1;
+      while (j < code.length && /[\w.]/.test(code[j])) {
+        j++;
+      }
+      out += code.slice(i, j);
+      i = j;
+    } else if (/[A-Za-z_$]/.test(ch)) {
+      let j = i + 1;
+      while (j < code.length && /[\w$]/.test(code[j])) {
+        j++;
+      }
+      const name = code.slice(i, j);
+      const before = out.trimEnd();
+      const prev = before[before.length - 1];
+      const next = code.slice(j).trimStart()[0];
+      const isProperty = prev === "." && before[before.length - 2] !== ".";
+      const isKey = next === ":" && (prev === "{" || prev === ",");
+      out += isProperty || isKey ? name : fn(name, next);
+      i = j;
+    } else {
+      out += ch;
+      i++;
+    }
+  }
+  return out;
+}
+function prefixComponentNames(body, keep = []) {
+  return mapIdentifiers(body, (name, next) => {
+    if (keep.includes(name)) {
+      return name;
+    }
+    if (COMPONENT_NAMES.has(name) || next === "(" && !JS_GLOBALS.has(name) && !JS_KEYWORDS.has(name)) {
+      return `fez.${name}`;
+    }
+    return name;
+  });
+}
+function parseLoopBinding(binding) {
+  const isDestructured = binding.startsWith("[");
+  if (isDestructured) {
+    const match = binding.match(/^\[([^\]]+)\](?:\s*,\s*(\w+))?$/);
+    if (match) {
+      return {
+        params: match[1].split(",").map((s) => s.trim()),
+        indexParam: match[2] || null,
+        isDestructured: true
+      };
+    }
+  }
+  const parts = binding.split(",").map((s) => s.trim());
+  if (parts.length === 2) {
+    return { params: parts, indexParam: null, isDestructured: true };
+  }
+  return { params: parts, indexParam: null, isDestructured: false };
+}
+function getLoopVarNames(binding, implicitIndex = true) {
+  const parsed = parseLoopBinding(binding);
+  const names = [...parsed.params];
+  if (parsed.indexParam) {
+    names.push(parsed.indexParam);
+  }
+  if (implicitIndex && !names.includes("i") && (parsed.params.length === 1 || parsed.isDestructured)) {
+    names.push("i");
+  }
+  return names;
+}
+function getLoopItemVars(binding, objectPairs = false) {
+  const parsed = parseLoopBinding(binding);
+  if (parsed.isDestructured && parsed.params.length === 2) {
+    return objectPairs ? [parsed.params[0], parsed.params[1]] : [parsed.params[0]];
+  }
+  if (parsed.isDestructured) {
+    return parsed.params;
+  }
+  if (parsed.params.length >= 3) {
+    return parsed.params.slice(0, -1);
+  }
+  if (parsed.params.length === 2) {
+    return [parsed.params[0]];
+  }
+  return parsed.params;
+}
+function buildCollectionExpr(collection, binding) {
+  const parsed = parseLoopBinding(binding);
+  if (parsed.isDestructured && parsed.params.length === 2) {
+    return `Fez.util.toPairs(${collection})`;
+  }
+  if (parsed.isDestructured || parsed.params.length >= 3) {
+    return `((_c)=>Array.isArray(_c)?_c:(_c&&typeof _c==="object")?Object.entries(_c):[])(${collection})`;
+  }
+  return `(${collection}||[])`;
+}
+function buildLoopParams(binding, depth = 0, outerVars = []) {
+  const parsed = parseLoopBinding(binding);
+  let head;
+  let index2;
+  if (parsed.isDestructured) {
+    head = "[" + parsed.params.join(", ") + "]";
+    index2 = parsed.indexParam || (parsed.params.includes("i") || outerVars.includes("i") ? null : "i");
+  } else if (parsed.params.length >= 3) {
+    const params = [...parsed.params];
+    index2 = params.pop();
+    head = "[" + params.join(", ") + "]";
+  } else {
+    head = parsed.params[0];
+    index2 = head === "i" ? "_i" : "i";
+  }
+  const hidden = `_fezI${depth}`;
+  return {
+    params: `${head}, ${hidden}, _fezA${depth}` + (index2 ? `, ${index2} = ${hidden}` : ""),
+    implicitIndex: index2 === "i"
+  };
+}
+function isArrowFunction(expr) {
+  return /^\s*(?:async\s+)?(\([^)]*\)|[a-zA-Z_$][a-zA-Z0-9_$]*)\s*=>/.test(expr);
+}
+function transformArrowToHandler(expr, loopVars = [], loopItemVars = [], maybeItemVars = []) {
+  expr = expr.replace(/^\s*async\s+/, "");
+  const arrowMatch = expr.match(/^\s*(?:\([^)]*\)|[a-zA-Z_$][a-zA-Z0-9_$]*)\s*=>\s*(.+)$/s);
+  if (!arrowMatch) {
+    return expr;
+  }
+  let body = arrowMatch[1].trim();
+  const paramMatch = expr.match(/^\s*\(?\s*([a-zA-Z_$][a-zA-Z0-9_$]*)?\s*(?:,\s*[^)]+)?\)?\s*=>/);
+  const eventParam = paramMatch?.[1];
+  if (eventParam && eventParam !== "event") {
+    body = mapIdentifiers(body, (name) => name === eventParam ? "event" : name);
+  }
+  const used = /* @__PURE__ */ new Set();
+  mapIdentifiers(body, (name) => {
+    used.add(name);
+    return name;
+  });
+  const usedItemVars = loopItemVars.filter((name) => used.has(name));
+  body = prefixComponentNames(body, loopVars);
+  const slot = `'Fez(' + UID + ').fezGlobals.handler(' + fez.fezGlobals.setHandler((event) => ${body}) + ')(event)'`;
+  if (usedItemVars.length > 0) {
+    return `\${${slot}}`;
+  }
+  const interpolated = mapIdentifiers(
+    body,
+    (name) => loopVars.includes(name) ? `\${${name}}` : name
+  );
+  const usedMaybe = maybeItemVars.filter((name) => used.has(name));
+  if (!usedMaybe.length) {
+    return interpolated;
+  }
+  const isObject = usedMaybe.map((name) => `(typeof ${name} === 'object' && ${name} !== null)`).join(" || ");
+  return `\${${isObject} ? ${slot} : \`${interpolated.replace(/`/g, "\\`")}\`}`;
+}
+function extractBracedExpression(text, startIndex) {
+  let depth = 0;
+  let i = startIndex;
+  while (i < text.length) {
+    const char = text[i];
+    if (char === "{") {
+      depth++;
+    } else if (char === "}") {
+      depth--;
+      if (depth === 0) {
+        return { expression: text.slice(startIndex + 1, i), endIndex: i };
+      }
+    } else if (char === '"' || char === "'" || char === "`") {
+      const quote = char;
+      i++;
+      while (i < text.length && text[i] !== quote) {
+        if (text[i] === "\\") {
+          i++;
+        }
+        i++;
+      }
+    }
+    i++;
+  }
+  throw new Error(`Unmatched brace at ${startIndex}`);
+}
+function scanTagEnd(text, pos) {
+  let j = pos;
+  while (j < text.length) {
+    const ch = text[j];
+    if (ch === '"' || ch === "'") {
+      const close = text.indexOf(ch, j + 1);
+      if (close < 0) {
+        return -1;
+      }
+      j = close + 1;
+    } else if (ch === "{") {
+      try {
+        j = extractBracedExpression(text, j).endIndex + 1;
+      } catch {
+        j++;
+      }
+    } else if (ch === ">") {
+      return j;
+    } else {
+      j++;
+    }
+  }
+  return -1;
+}
+function scanAttributes(tag) {
+  const attrs = [];
+  let j = tag.search(/[\s/>]/);
+  while (j >= 0 && j < tag.length) {
+    const start = j;
+    while (/\s/.test(tag[j] || "")) {
+      j++;
+    }
+    if (j >= tag.length || tag[j] === ">" || tag[j] === "/" && tag[j + 1] === ">") {
+      break;
+    }
+    const nameStart = j;
+    while (j < tag.length && !/[\s=>]/.test(tag[j]) && !(tag[j] === "/" && tag[j + 1] === ">")) {
+      j++;
+    }
+    const attr = { name: tag.slice(nameStart, j), value: "", quote: "", start };
+    if (j === nameStart) {
+      j++;
+      continue;
+    }
+    if (tag[j] === "=") {
+      j++;
+      const q = tag[j];
+      if (q === '"' || q === "'") {
+        const close = tag.indexOf(q, j + 1);
+        attr.value = tag.slice(j + 1, close);
+        attr.quote = q;
+        j = close + 1;
+      } else if (q === "{") {
+        const { expression, endIndex } = extractBracedExpression(tag, j);
+        attr.value = expression;
+        attr.quote = "{";
+        j = endIndex + 1;
+      } else {
+        const valueStart = j;
+        while (j < tag.length && !/[\s>]/.test(tag[j])) {
+          j++;
+        }
+        attr.value = tag.slice(valueStart, j);
+      }
+    }
+    attr.end = j;
+    attrs.push(attr);
+  }
+  return attrs;
+}
+function mapTags(text, fn) {
+  let out = "";
+  let pos = 0;
+  while (pos < text.length) {
+    const ch = text[pos];
+    if (ch === "\\" && text[pos + 1] === "{") {
+      out += "\\{";
+      pos += 2;
+    } else if (ch === "{") {
+      let end;
+      try {
+        end = extractBracedExpression(text, pos).endIndex;
+      } catch {
+        end = pos;
+      }
+      out += text.slice(pos, end + 1);
+      pos = end + 1;
+    } else if (ch === "<" && /[a-zA-Z]/.test(text[pos + 1] || "")) {
+      const end = scanTagEnd(text, pos + 1);
+      if (end < 0) {
+        out += text.slice(pos);
+        break;
+      }
+      out += fn(text.slice(pos, end + 1));
+      pos = end + 1;
+    } else {
+      out += ch;
+      pos++;
+    }
+  }
+  return out;
+}
+var ENTITIES = { "&lt;": "<", "&gt;": ">", "&amp;": "&", "&quot;": '"', "&#39;": "'" };
+var RAW_TEXT_RE = /<(script|style)\b[\s\S]*?<\/\1\s*>/gi;
+var DIRECTIVE_ATTR_RE = /(\s(?::|class:|style:)[\w-]+=)(["'])([\s\S]*?)\2/g;
+function decodeExpressionEntities(text) {
+  const raw = [];
+  const keep = (block) => {
+    raw.push(block);
+    return `\0${raw.length - 1}\0`;
+  };
+  const masked = text.replace(RAW_TEXT_RE, keep).replace(
+    DIRECTIVE_ATTR_RE,
+    (_, head, quote, value) => keep(
+      head + quote + value.replace(
+        /&(?:lt|gt|amp|quot|#39);/g,
+        (e) => ENTITIES[e] === quote ? e : ENTITIES[e]
+      ) + quote
+    )
+  );
+  let out = "";
+  let pos = 0;
+  while (pos < masked.length) {
+    if (masked[pos] !== "{") {
+      out += masked[pos++];
+      continue;
+    }
+    let end;
+    try {
+      end = extractBracedExpression(masked, pos).endIndex;
+    } catch {
+      out += masked[pos++];
+      continue;
+    }
+    out += masked.slice(pos, end + 1).replace(/&(?:lt|gt|amp|quot|#39);/g, (e) => ENTITIES[e]);
+    pos = end + 1;
+  }
+  return out.replace(/\u0000(\d+)\u0000/g, (_, index2) => raw[index2]);
+}
+function getAttributeContext(text, pos) {
+  let j = pos - 1;
+  while (j >= 0 && (text[j] === "{" || text[j] === " " || text[j] === "	")) {
+    j--;
+  }
+  if (j >= 0 && text[j] === "=") {
+    j--;
+    while (j >= 0 && (text[j] === " " || text[j] === "	")) {
+      j--;
+    }
+    const attrEnd = j + 1;
+    while (j >= 0 && /[a-zA-Z0-9_:-]/.test(text[j])) {
+      j--;
+    }
+    const attrName = text.slice(j + 1, attrEnd);
+    if (attrName && /^[a-zA-Z]/.test(attrName) && (j < 0 || /\s/.test(text[j])) && !quotedAttrContext(text, j)) {
+      return attrName.toLowerCase();
+    }
+  }
+  return null;
+}
+function quotedAttrContext(text, pos) {
+  const tagStart = text.lastIndexOf("<", pos);
+  if (tagStart < 0) {
+    return null;
+  }
+  let quote = null;
+  let name = null;
+  let k = tagStart;
+  while (k < pos) {
+    const ch = text[k];
+    if (quote) {
+      if (ch === quote) {
+        quote = null;
+      }
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+      name = text.slice(tagStart, k).match(/([^\s=]+)\s*=\s*$/)?.[1] || "";
+    } else if (ch === "{") {
+      try {
+        k = extractBracedExpression(text, k).endIndex;
+      } catch {
+      }
+    } else if (ch === ">") {
+      return null;
+    }
+    k++;
+  }
+  return quote ? { name } : null;
+}
+function getEventAttributeContext(text, pos) {
+  const attr = getAttributeContext(text, pos);
+  if (attr && /^on[a-z]+$/.test(attr)) {
+    return attr;
+  }
+  return null;
+}
+var PRESERVE_WHITESPACE_RE = /<(pre|textarea)\b[\s\S]*?<\/\1\s*>/gi;
+var NODE_GAP_RE = /(>|\{(?:[#:/]|@const\s)[^{}]*\})\s+(?=<|\{(?:[#:/]|@const\s))/g;
+function stripNodeWhitespace(text) {
+  const kept = [...text.matchAll(PRESERVE_WHITESPACE_RE)].map((m) => [
+    m.index,
+    m.index + m[0].length
+  ]);
+  return text.replace(NODE_GAP_RE, (gap, lead, offset) => {
+    const start = offset + lead.length;
+    return kept.some(([from, to]) => start >= from && start < to) ? gap : lead;
+  });
+}
+
+// src/fez/lib/close-custom-tags.js
+var SELF_CLOSING_TAGS = /* @__PURE__ */ new Set([
+  "area",
+  "base",
+  "br",
+  "col",
+  "embed",
+  "hr",
+  "img",
+  "input",
+  "link",
+  "meta",
+  "source",
+  "track",
+  "wbr"
+]);
+function closeCustomTags(html) {
+  const tagRe = /<([a-z][a-z0-9-]*)\b/gi;
+  let out = "";
+  let pos = 0;
+  let match;
+  while (match = tagRe.exec(html)) {
+    const attrsStart = match.index + match[0].length;
+    const end = scanTagEnd(html, attrsStart);
+    if (end < 0) {
+      break;
+    }
+    const tag = match[1];
+    const attrs = html.slice(attrsStart, end);
+    if (attrs.trimEnd().endsWith("/") && !SELF_CLOSING_TAGS.has(tag.toLowerCase())) {
+      out += html.slice(pos, match.index) + `<${tag}${attrs.replace(/\s*\/$/, "")}></${tag}>`;
+      pos = end + 1;
+    }
+    tagRe.lastIndex = end + 1;
+  }
+  return out + html.slice(pos);
 }
 
 // src/fez/compile.js
@@ -7649,7 +6499,6 @@ ${escapeTemplateLiteral(style)}
 }
 
 // src/fez/compile.js
-init_template_compiler_lib();
 init_request();
 
 // src/fez/lib/runtime-module.js
@@ -7896,787 +6745,1661 @@ function hideCustomElement(tagName) {
 `;
 }
 
-// src/fez/lib/global-state.js
-var GlobalState = {
-  // Null-prototype: a key named `__proto__` / `constructor` must not touch
-  // Object.prototype or hit inherited members.
-  data: /* @__PURE__ */ Object.create(null),
-  subs: /* @__PURE__ */ new Map(),
-  // key -> Set of { fn, fez? }
-  anySubs: /* @__PURE__ */ new Set(),
-  // Set of fn listening to every key
-  // `writer` is the component behind a this.globalState write (internal),
-  // so its own listener can tell a self-write apart from an outside one
-  set(key, value, writer) {
-    const oldValue = this.data[key];
-    if (oldValue === value) {
-      return;
+// src/fez/lib/template-compiler.js
+init_evaluate();
+function createTemplateCompiler(text, opts = {}) {
+  try {
+    const source = compileTemplateLiteral(text, opts);
+    const body = `const fez = this;
+with (this) {
+return \`${source}\`
+}`;
+    const tplFunc = opts.scope ? opts.scope(body) : evaluate("a template", body);
+    return wrapRender((ctx) => tplFunc.call(ctx), opts, source);
+  } catch (e) {
+    if (opts.strict) {
+      throw new Error(`FEZ template compile error in <${opts.name || "unknown"}>: ${e.message}`, {
+        cause: e
+      });
     }
-    this.data[key] = value;
-    this.notify(key, value, oldValue, writer);
-  },
-  get(key) {
-    return this.data[key];
-  },
-  delete(key) {
-    if (!Object.hasOwn(this.data, key)) {
-      return;
+    console.error(`FEZ template compile error in <${opts.name || "unknown"}>:`, e.message);
+    console.error("Template:", text.substring(0, 200));
+    return () => "";
+  }
+}
+function compileTemplateLiteral(text, opts = {}) {
+  const componentName = opts.name || "unknown";
+  const staticMode = opts.static === true;
+  const handlers = opts.precompile ? [] : null;
+  if (!staticMode) {
+    text = text.replace(/\bfez:([a-z][a-z0-9-]*)=/gi, "fez-$1=");
+    text = text.replace(
+      /\bon([a-z]+)!=(["'])([\s\S]*?)\2/gi,
+      (_, ev, q, body) => `on${ev}=${q}fez.fezBang(event) && (${body})${q}`
+    );
+    if (handlers) {
+      text = mapTags(text, (tag) => rewritePrecompiledHandlers(tag, handlers));
     }
-    const oldValue = this.data[key];
-    delete this.data[key];
-    this.notify(key, void 0, oldValue);
-  },
-  notify(key, value, oldValue, writer) {
-    Fez._.consoleLog(`Global state change for ${key}: ${value} (from ${oldValue})`);
-    const subs = this.subs.get(key);
-    if (subs) {
-      for (const sub of subs) {
-        if (sub.fez?._destroyed) {
-          subs.delete(sub);
-          continue;
-        }
-        try {
-          sub.fn(value, oldValue, key, writer);
-        } catch (error) {
-          console.error(`Error in subscriber for key ${key}:`, error);
-        }
-      }
-    }
-    for (const fn of this.anySubs) {
-      try {
-        fn(value, oldValue, key);
-      } catch (error) {
-        console.error("Error in global subscriber:", error);
-      }
-    }
-  },
-  addSub(key, sub) {
-    if (!this.subs.has(key)) {
-      this.subs.set(key, /* @__PURE__ */ new Set());
-    }
-    this.subs.get(key).add(sub);
-    return () => {
-      const subs = this.subs.get(key);
-      if (!subs) {
-        return;
-      }
-      subs.delete(sub);
-      if (subs.size === 0) {
-        this.subs.delete(key);
-      }
-    };
-  },
-  // Subscribe to state changes, returns unsubscribe function
-  //   Fez.state.subscribe(func)      - listen to all changes
-  //   Fez.state.subscribe(key, func) - listen to specific key changes
-  subscribe(keyOrFunc, func) {
-    if (typeof keyOrFunc === "function") {
-      this.anySubs.add(keyOrFunc);
-      return () => this.anySubs.delete(keyOrFunc);
-    }
-    if (typeof func !== "function") {
-      console.error(`Fez.state.subscribe("${keyOrFunc}") expects a function`);
-      return () => {
-      };
-    }
-    return this.addSub(keyOrFunc, { fn: func });
-  },
-  // Execute function for each connected component listening to a key
-  forEach(key, func) {
-    const subs = this.subs.get(key);
-    if (!subs) {
-      return;
-    }
-    for (const sub of subs) {
-      if (!sub.fez) {
-        continue;
-      }
-      if (sub.fez._destroyed) {
-        subs.delete(sub);
-      } else if (sub.fez.isConnected) {
-        func(sub.fez);
-      }
-    }
-  },
-  createProxy(component) {
-    const keys = /* @__PURE__ */ new Map();
-    component.addOnDestroy(() => {
-      keys.forEach((unsub) => unsub());
-      keys.clear();
-    });
-    const listen = (key) => {
-      if (keys.has(key)) {
-        return;
-      }
-      const fn = (value, oldValue, _key, writer) => {
-        component.onGlobalStateChange(key, value, oldValue);
-        const reads = component._fezGlobalReads;
-        const rendered = !reads || component._fezGlobalReadsAll || reads.has(key);
-        const selfWrite = writer === component && component._fezSilent;
-        if (rendered && !selfWrite) {
-          component.fezScheduleRender();
-        }
-      };
-      keys.set(key, this.addSub(key, { fn, fez: component }));
-    };
-    return new Proxy(
-      {},
-      {
-        get: (_, key) => {
-          if (typeof key === "symbol") {
-            return void 0;
-          }
-          listen(key);
-          if (component._isRendering) {
-            component._fezGlobalReads?.add(key);
-          }
-          return this.data[key];
-        },
-        set: (_, key, value) => {
-          if (typeof key !== "symbol") {
-            this.set(key, value, component);
-          }
-          return true;
-        },
-        deleteProperty: (_, key) => {
-          if (typeof key !== "symbol") {
-            this.delete(key);
-          }
-          return true;
-        },
-        has: (_, key) => typeof key !== "symbol" && key in this.data,
-        // Object.keys / {@json globalState}: every key, all of them read
-        ownKeys: () => {
-          const all = Object.keys(this.data);
-          all.forEach(listen);
-          if (component._isRendering) {
-            component._fezGlobalReadsAll = true;
-          }
-          return all;
-        },
-        getOwnPropertyDescriptor: (_, key) => typeof key !== "symbol" && key in this.data ? { value: this.data[key], enumerable: true, configurable: true, writable: true } : void 0
-      }
+  }
+  text = injectEachKeys(text);
+  text = mapTags(text, rewriteClassDirectives);
+  text = mapTags(text, rewriteStyleDirectives);
+  mapTags(text, rejectForeignAttrs);
+  const keepOnComponent = text.match(/<([a-z]+-[a-z][a-z0-9-]*)\b[^>]*\bfez-keep=/);
+  if (keepOnComponent) {
+    console.error(
+      `FEZ: fez:keep must be on plain HTML elements, not on fez components. Found on <${keepOnComponent[1]}> in <${componentName}>`
     );
   }
-};
-var global_state_default = GlobalState;
-
-// src/fez/lib/localstorage.js
-var storage = () => globalThis.localStorage;
-function set(key, value) {
-  try {
-    if (value === void 0) {
-      storage().removeItem(key);
-      return;
+  const blocks = {};
+  text = text.replace(/\{@block\s+(\w+)\}([\s\S]*?)\{\/block\}/g, (_, name, content) => {
+    blocks[name] = content;
+    return "";
+  });
+  text = text.replace(/\{@block:(\w+)\}/g, (_, name) => blocks[name] || "");
+  if (!staticMode) {
+    text = mapTags(text, rewriteColonProps);
+    text = text.replace(/<!--[\s\S]*?-->/g, "");
+    text = stripNodeWhitespace(text).trim();
+  }
+  text = closeCustomTags(text);
+  text = text.replace(/<slot\s*\/>/gi, "<slot></slot>");
+  if (!staticMode) {
+    text = autoInjectKeys(text);
+  }
+  let result = "";
+  let i = 0;
+  const ifStack = [];
+  const loopVarStack = [];
+  const loopItemVarStack = [];
+  const loopMaybeItemStack = [];
+  const loopStack = [];
+  const blockStack = [];
+  const rootFrame = { consts: [] };
+  const awaitStack = [];
+  let awaitCounter = 0;
+  let rawFrom = 0;
+  let rawUntil = -1;
+  const openBlock = (kind, open) => blockStack.push({ kind, open, consts: [] });
+  const closeConsts = (frame) => {
+    while (frame.consts.length) {
+      const c = frame.consts.pop();
+      result += "`)(" + c.expr + ")}";
+      loopVarStack.pop();
+      loopItemVarStack.pop();
+      loopMaybeItemStack.pop();
     }
-    storage().setItem(key, JSON.stringify(value));
-  } catch (e) {
-    console.error(`Fez localStorage: Failed to set "${key}"`, e);
-  }
-}
-function get(key, defaultValue = null) {
-  try {
-    const item = storage().getItem(key);
-    if (item === null) {
-      return defaultValue;
-    }
-    return JSON.parse(item);
-  } catch (e) {
-    console.error(`Fez localStorage: Failed to get "${key}"`, e);
-    return defaultValue;
-  }
-}
-function remove(key) {
-  try {
-    storage().removeItem(key);
-  } catch (e) {
-    console.error(`Fez localStorage: Failed to remove "${key}"`, e);
-  }
-}
-function clear() {
-  try {
-    storage().clear();
-  } catch (e) {
-    console.error("Fez localStorage: Failed to clear", e);
-  }
-}
-var localstorage_default = { set, get, remove, clear };
-
-// src/fez/lib/await-helper.js
-function awaitHelper(component, awaitId, promiseOrValue, hasCatch = false) {
-  component._awaitStates ||= /* @__PURE__ */ new Map();
-  if (!component._awaitStatesCleanupAdded) {
-    component._awaitStatesCleanupAdded = true;
-    component.addOnDestroy?.(() => {
-      component._awaitStates = null;
-    });
-  }
-  const existing = component._awaitStates.get(awaitId);
-  if (!promiseOrValue || typeof promiseOrValue.then !== "function") {
-    return { status: "resolved", value: promiseOrValue, error: null };
-  }
-  if (existing && existing.promise === promiseOrValue) {
-    existing.justSettled = false;
-    return existing;
-  }
-  const loops = existing?.justSettled ? existing.loops + 1 : 0;
-  if (loops >= 3) {
-    if (!existing.reported) {
-      existing.reported = true;
-      component.fezError?.(
-        "await",
-        "{#await} gets a new promise on every render - assign it to state once (this.state.data = fetchData()) and await state.data"
-      );
-    }
-    return existing;
-  }
-  const state = { status: "pending", value: null, error: null, promise: promiseOrValue, loops };
-  component._awaitStates.set(awaitId, state);
-  const settle = (status, key, result) => {
-    const current = component._awaitStates?.get(awaitId);
-    if (current?.promise !== promiseOrValue) {
-      return;
-    }
-    current.status = status;
-    current[key] = result;
-    current.justSettled = true;
-    if (status === "rejected" && !hasCatch) {
-      component.fezError?.(
-        "await",
-        `{#await} rejected and has no {:catch}: ${result?.message || result}`,
-        result instanceof Error ? result : void 0
-      );
-    }
-    component.fezScheduleRender?.();
   };
-  promiseOrValue.then(
-    (value) => settle("resolved", "value", value),
-    (error) => settle("rejected", "error", error)
-  );
-  return state;
-}
-
-// src/fez/lib/index.js
-init_evaluate();
-function createDomNode(html) {
-  const node = document.createElement("div");
-  node.innerHTML = html;
-  return node;
-}
-var ENTRY_PREFIX = "_entry_";
-var reservedNames = /* @__PURE__ */ new Set();
-var entryKey = (name) => name;
-var index = {
-  // Component entries stored directly: index['ui-btn'] = { class, meta, ... }
-  /**
-   * Get or create entry for component
-   * @param {string} name - Component name
-   * @returns {{ class: Function|null, meta: Object|null, demo: string|null, info: string|null, source: string|null }}
-   */
-  ensure(name) {
-    const key = entryKey(name);
-    if (!this[key] || typeof this[key] !== "object" || !("class" in this[key])) {
-      this[key] = {
-        class: null,
-        meta: null,
-        demo: null,
-        info: null,
-        source: null
-      };
+  const closeBranch = () => closeConsts(blockStack[blockStack.length - 1] || rootFrame);
+  const closeBlock = (kind, close) => {
+    closeBranch();
+    const top = blockStack.pop();
+    if (top?.kind !== kind) {
+      throw new Error(top ? `{${close}} closes {${top.open}}` : `{${close}} without an open block`);
     }
-    return this[key];
-  },
-  /**
-   * Get component data with DOM nodes for demo/info
-   * @param {string} name - Component name
-   * @returns {{ class: Function|null, meta: Object|null, demo: HTMLDivElement|null, info: HTMLDivElement|null, source: string|null }}
-   */
-  get(name) {
-    const entry = this[entryKey(name)];
-    if (!entry || typeof entry !== "object" || !("class" in entry)) {
-      return { class: null, meta: null, demo: null, info: null, source: null };
+  };
+  const currentBlock = () => blockStack[blockStack.length - 1]?.kind;
+  const currentAwait = (tag) => {
+    if (currentBlock() !== "await") {
+      throw new Error(`{${tag}} without matching {#await}`);
     }
-    return {
-      class: entry.class,
-      meta: entry.meta,
-      source: entry.source,
-      demo: entry.demo ? createDomNode(entry.demo) : null,
-      info: entry.info ? createDomNode(entry.info) : null
-    };
-  },
-  /**
-   * Apply demo to element and execute scripts
-   * Scripts are executed first to define data/variables, then DOM is injected
-   * @param {string} name - Component name
-   * @param {HTMLElement} target - Target element to render into
-   * @returns {boolean} - True if demo was found and applied
-   */
-  apply(name, target) {
-    const entry = this[entryKey(name)];
-    if (!entry?.demo || !target) {
-      return false;
-    }
-    const tempDiv = document.createElement("div");
-    tempDiv.innerHTML = entry.demo;
-    tempDiv.querySelectorAll(":scope > script").forEach((script) => {
-      const content = script.textContent;
-      if (content.trim()) {
-        try {
-          evaluate("a demo script", content)();
-        } catch (e) {
-          console.error(`Fez.index.apply("${name}") script error:`, e.message);
-        }
+    return awaitStack[awaitStack.length - 1];
+  };
+  while (i < text.length) {
+    const rawOpen = text[i] === "<" && text.slice(i, i + 8).match(/^<(script|style)\b/i);
+    if (rawOpen) {
+      const close = text.slice(i).search(new RegExp(`</${rawOpen[1]}\\s*>`, "i"));
+      const end = close < 0 ? text.length : i + close;
+      const openEnd = scanTagEnd(text, i + 1);
+      if (openEnd > 0 && openEnd < end) {
+        rawUntil = end;
+        rawFrom = openEnd + 1;
       }
-      script.remove();
-    });
-    target.innerHTML = tempDiv.innerHTML;
-    return true;
-  },
-  /**
-   * Get all registered component names
-   * @returns {string[]}
-   */
-  names() {
-    return Object.keys(this).filter((k) => typeof this[k] === "object" && this[k] !== null && "class" in this[k]).map((k) => k.startsWith(ENTRY_PREFIX) ? k.slice(ENTRY_PREFIX.length) : k);
-  },
-  /**
-   * Get names of components that have demos
-   * @returns {string[]}
-   */
-  withDemo() {
-    return this.names().filter((name) => this[entryKey(name)].demo);
-  },
-  /**
-   * Get all components as object with DOM nodes
-   * @returns {Object} Object with component names as keys
-   */
-  all() {
-    const result = {};
-    for (const name of this.names()) {
-      result[name] = this.get(name);
     }
-    return result;
-  },
-  /**
-   * Print registered components to console
-   */
-  info() {
-    console.log("Fez components:", this.names());
-  }
-};
-reservedNames = new Set(Object.keys(index).filter((k) => typeof index[k] === "function"));
-entryKey = (name) => reservedNames.has(name) ? ENTRY_PREFIX + name : name;
-var lib_default = index;
-
-// package.json
-var version = "4.2.6";
-
-// src/fez/lib/utility.js
-init_evaluate();
-init_request();
-function appendHeadHtml(html) {
-  const container = document.createElement("div");
-  container.innerHTML = html;
-  for (const node of Array.from(container.children)) {
-    if (node.tagName !== "SCRIPT") {
-      document.head.appendChild(node);
+    if (rawUntil > i && i >= rawFrom) {
+      result += text.slice(i, rawUntil).replace(/[\\`]|\$\{/g, (m) => "\\" + m);
+      i = rawUntil;
       continue;
     }
-    const script = document.createElement("script");
-    for (const attr of node.attributes) {
-      script.setAttribute(attr.name, attr.value);
+    if (text[i] === "`" && !insideTag(text, i)) {
+      result += "\\`";
+      i++;
+      continue;
     }
-    script.type ||= "text/javascript";
-    if (node.src) {
-      document.head.appendChild(script);
-    } else if (script.type.includes("javascript") || script.type === "module") {
-      const nonce = globalThis.Fez?.nonce();
-      if (nonce) {
-        script.nonce = nonce;
-      }
-      script.textContent = node.textContent;
-      document.head.appendChild(script);
-    }
-  }
-}
-var utility_default = (Fez3) => {
-  const util = Fez3.util = {};
-  Fez3._ = {};
-  Fez3.nonce = () => {
-    if (Fez3._.nonce === void 0 && typeof document !== "undefined") {
-      Fez3._.nonce = document.querySelector("script[nonce]")?.nonce || void 0;
-    }
-    return Fez3._.nonce || "";
-  };
-  Fez3._.runScript = (code) => {
-    const script = document.createElement("script");
-    if (Fez3.nonce()) {
-      script.nonce = Fez3.nonce();
-    }
-    script.textContent = `(function () {
-${code}
-})();`;
-    document.head.appendChild(script);
-    script.remove();
-  };
-  Fez3.head = (config, callback) => {
-    if (typeof config === "string") {
-      appendHeadHtml(config);
-      return;
-    }
-    if (config.nodeName) {
-      if (config.nodeName === "SCRIPT") {
-        Fez3.head({ script: config.innerText });
-        config.remove();
-      } else {
-        config.querySelectorAll("script").forEach((n2) => Fez3.head(n2));
-        config.querySelectorAll("template[fez], xmp[fez], script[fez]").forEach((n2) => Fez3.compile(n2));
-      }
-      return;
-    }
-    if (typeof config !== "object" || config === null) {
-      throw new Error("head requires an object parameter");
-    }
-    let src, elementType;
-    const attributes = {};
-    if (config.fez) {
-      const fezPath = config.fez;
-      if (fezPath.endsWith(".txt")) {
-        loadText(fezPath).then((content) => {
-          const basePath = fezPath.substring(0, fezPath.lastIndexOf("/") + 1);
-          const lines = content.split("\n").map((line) => line.trim()).filter((line) => line && !line.startsWith("#"));
-          const loads = lines.map((line) => {
-            const path = line.endsWith(".fez") ? line : line + ".fez";
-            const componentPath = path.startsWith("/") ? path : basePath + path;
-            const name2 = Fez3._.nameFromPath(componentPath);
-            return loadText(componentPath).then((componentContent) => Fez3.compile(name2, componentContent)).catch(
-              (error) => Fez3.onError("compile", `Load error for "${componentPath}": ${error.message}`)
-            );
-          });
-          Promise.all(loads).then(() => {
-            if (callback) {
-              callback();
+    if (text[i] === "`") {
+      result += "\\`";
+      i++;
+      while (i < text.length && text[i] !== "`") {
+        if (text[i] === "\\") {
+          result += "\\\\";
+          i++;
+          if (i < text.length) {
+            if (text[i] === "`") {
+              result += "\\`";
+            } else if (text[i] === "$") {
+              result += "\\$";
+            } else {
+              result += text[i];
             }
-          });
-        }).catch((error) => {
-          Fez3.onError("compile", `Load error for "${fezPath}": ${error.message}`);
-          if (callback) {
-            callback(error);
+            i++;
           }
-        });
-        return;
+        } else if (text[i] === "$" && text[i + 1] === "{") {
+          result += "\\${";
+          i += 2;
+          let depth = 1;
+          while (i < text.length && depth > 0) {
+            if (text[i] === "{") {
+              depth++;
+            } else if (text[i] === "}") {
+              depth--;
+            }
+            if (depth > 0 || text[i] !== "}") {
+              if (text[i] === "`") {
+                result += "\\`";
+              } else if (text[i] === "\\") {
+                result += "\\\\";
+              } else {
+                result += text[i];
+              }
+            } else {
+              result += "}";
+            }
+            i++;
+          }
+        } else {
+          if (text[i] === "$") {
+            result += "\\$";
+          } else {
+            result += text[i];
+          }
+          i++;
+        }
       }
-      const name = Fez3._.nameFromPath(fezPath);
-      loadText(fezPath).then((content) => {
-        Fez3.compile(name, content);
-        if (callback) {
-          callback();
-        }
-      }).catch((error) => {
-        Fez3.onError("compile", `Load error for "${fezPath}": ${error.message}`);
-        if (callback) {
-          callback(error);
-        }
-      });
-      return;
+      if (i < text.length) {
+        result += "\\`";
+        i++;
+      }
+      continue;
     }
-    if (config.script) {
-      if (config.script.includes("import ")) {
-        const blobUrl = URL.createObjectURL(new Blob([config.script], { type: "text/javascript" }));
-        import(
-          /* webpackIgnore: true */
-          blobUrl
-        ).then(() => {
-          URL.revokeObjectURL(blobUrl);
-          if (callback) {
-            callback(null);
+    if (text[i] === "\\" && (text[i + 1] === "{" || text[i + 1] === "}")) {
+      result += text[i + 1];
+      i += 2;
+      continue;
+    }
+    if (text[i] === "{") {
+      const { expression, endIndex } = extractBracedExpression(text, i);
+      let expr = expression.trim();
+      if (/^(\w+|"\w+"|'\w+')\s*:/.test(expr)) {
+        result += "{" + expression + "}";
+        i = endIndex + 1;
+        continue;
+      }
+      const elseIf = expr.match(ELSE_IF_RE);
+      if (expr.startsWith("#if ")) {
+        const cond = expr.slice(4);
+        result += "${Fez.util.isTruthy(" + cond + ") ? `";
+        ifStack.push(false);
+        openBlock("if", "#if");
+      } else if (expr.startsWith("#unless ")) {
+        const cond = expr.slice(8);
+        result += "${!Fez.util.isTruthy(" + cond + ") ? `";
+        ifStack.push(false);
+        openBlock("if", "#unless");
+      } else if (expr === ":else" || expr === "else") {
+        closeBranch();
+        if (currentBlock() === "loop") {
+          loopStack[loopStack.length - 1].hasElse = true;
+          result += '`).join("") : `';
+        } else if (currentBlock() === "if") {
+          result += "` : `";
+          ifStack[ifStack.length - 1] = true;
+        } else {
+          throw new Error("{:else} without matching {#if}, {#unless}, {#each}, or {#for}");
+        }
+      } else if (elseIf) {
+        if (currentBlock() !== "if") {
+          throw new Error(`{${expr}} without matching {#if}`);
+        }
+        closeBranch();
+        result += "` : Fez.util.isTruthy(" + expr.slice(elseIf[0].length) + ") ? `";
+      } else if (expr === "/if" || expr === "/unless") {
+        closeBlock("if", expr);
+        const hasElse = ifStack.pop();
+        result += hasElse ? "`}" : "` : ``}";
+      } else if (expr.startsWith("#each ") || expr.startsWith("#for ")) {
+        const isEach = expr.startsWith("#each ");
+        let collection, binding;
+        if (isEach) {
+          const rest = expr.slice(6);
+          const asIdx = rest.lastIndexOf(" as ");
+          if (asIdx < 0) {
+            throw new Error(`{#each} is missing " as ": {${expr}}`);
           }
-        }).catch((error) => {
-          URL.revokeObjectURL(blobUrl);
-          if (callback) {
-            callback(error);
+          collection = rest.slice(0, asIdx).trim();
+          binding = rest.slice(asIdx + 4).trim();
+        } else {
+          const rest = expr.slice(5);
+          const inIdx = rest.indexOf(" in ");
+          if (inIdx < 0) {
+            throw new Error(`{#for} is missing " in ": {${expr}}`);
           }
+          binding = rest.slice(0, inIdx).trim();
+          collection = rest.slice(inIdx + 4).trim();
+        }
+        const depth = loopStack.length;
+        const collectionExpr = buildCollectionExpr(collection, binding);
+        const { params, implicitIndex } = buildLoopParams(binding, depth, loopVarStack.flat());
+        loopVarStack.push(getLoopVarNames(binding, implicitIndex));
+        loopItemVarStack.push(getLoopItemVars(binding, !isEach));
+        const pairVars = getLoopItemVars(binding, true);
+        loopMaybeItemStack.push(
+          isEach ? pairVars.filter((v) => !loopItemVarStack.at(-1).includes(v)) : []
+        );
+        loopStack.push({ collectionExpr, hasElse: false, depth });
+        openBlock("loop", isEach ? "#each" : "#for");
+        result += "${((_arr) => _arr.length ? _arr.map((" + params + ") => `";
+      } else if (expr === "/each" || expr === "/for") {
+        closeBlock("loop", expr);
+        loopVarStack.pop();
+        loopItemVarStack.pop();
+        loopMaybeItemStack.pop();
+        const loopInfo = loopStack.pop();
+        if (loopInfo.hasElse) {
+          result += "`)(" + loopInfo.collectionExpr + ")}";
+        } else {
+          result += '`).join("") : "")(' + loopInfo.collectionExpr + ")}";
+        }
+      } else if (expr.startsWith("#key ")) {
+        openBlock("key", "#key");
+      } else if (expr === "/key") {
+        closeBlock("key", expr);
+      } else if (expr.startsWith("@const ")) {
+        const decl = expr.slice(7);
+        const eq = findAssignment(decl);
+        if (eq < 0) {
+          throw new Error(`{@const} needs a name and a value: {${expr}}`);
+        }
+        const target = decl.slice(0, eq).trim();
+        const value = decl.slice(eq + 1).trim();
+        (blockStack[blockStack.length - 1] || rootFrame).consts.push({ expr: value });
+        const names = target.match(/[A-Za-z_$][\w$]*/g) || [];
+        loopVarStack.push(names);
+        loopItemVarStack.push(names);
+        loopMaybeItemStack.push([]);
+        result += "${((" + target + ") => `";
+      } else if (expr.startsWith("#await ")) {
+        const loopKeys = loopStack.filter((l) => !l.hasElse).map((l) => ` + "-" + _fezI${l.depth}`);
+        awaitStack.push({
+          awaitKey: `"${awaitCounter++}"${loopKeys.join("")}`,
+          promiseExpr: expr.slice(7).trim(),
+          hasThen: false,
+          hasCatch: false
         });
+        openBlock("await", "#await");
+        result += '${((_aw) => _aw.status === "pending" ? `';
+      } else if (expr === ":then" || expr.startsWith(":then ")) {
+        const awaitInfo = currentAwait(":then");
+        closeBranch();
+        awaitInfo.hasThen = true;
+        const thenVar = expr.slice(5).trim() || "_value";
+        result += '` : _aw.status === "resolved" ? ((' + thenVar + ") => `";
+      } else if (expr === ":catch" || expr.startsWith(":catch ")) {
+        const awaitInfo = currentAwait(":catch");
+        closeBranch();
+        awaitInfo.hasCatch = true;
+        const catchVar = expr.slice(6).trim() || "_error";
+        result += (awaitInfo.hasThen ? "`)(_aw.value)" : "`") + ' : _aw.status === "rejected" ? ((' + catchVar + ") => `";
+      } else if (expr === "/await") {
+        closeBlock("await", expr);
+        const awaitInfo = awaitStack.pop();
+        const tail = awaitInfo.hasCatch ? "`)(_aw.error)" : awaitInfo.hasThen ? "`)(_aw.value)" : "`";
+        result += tail + " : ``)(Fez._.fezAwait(fez, " + awaitInfo.awaitKey + ", " + awaitInfo.promiseExpr + (awaitInfo.hasCatch ? ", true" : "") + "))}";
+      } else if (expr.startsWith("@html ")) {
+        const content = expr.slice(6);
+        result += "${" + content + "}";
+      } else if (expr.startsWith("@json ")) {
+        const content = expr.slice(6);
+        result += '${`<pre class="json">${Fez.util.htmlEscape(JSON.stringify(' + content + ", null, 2))}</pre>`}";
+      } else if (/^[#@/]/.test(expr) || /^:[a-z]/.test(expr)) {
+        throw new Error(`Unknown template directive {${expr}}${directiveHint(expr)}`);
+      } else if (isArrowFunction(expr) && getAttributeContext(text, i) || /^[A-Za-z_$][\w$]*$/.test(expr) && getEventAttributeContext(text, i)) {
+        if (!isArrowFunction(expr)) {
+          expr = `(event) => ${expr}(event)`;
+        }
+        if (getEventAttributeContext(text, i)) {
+          const allLoopVars = loopVarStack.flat();
+          const allItemVars = loopItemVarStack.flat();
+          const handler = transformArrowToHandler(
+            expr,
+            allLoopVars,
+            allItemVars,
+            loopMaybeItemStack.flat()
+          );
+          result += '"' + handler.replace(/"/g, "&quot;") + '"';
+        } else {
+          result += '"' + escapeLiteralAttr(expr) + '"';
+        }
       } else {
-        Fez3._.runScript(config.script);
-        if (callback) {
-          callback();
+        const attrContext = getAttributeContext(text, i);
+        const written = attrContext && result.match(/\s([^\s=]+)\s*=\s*$/);
+        if (written?.[1].toLowerCase() === attrContext) {
+          result = result.slice(0, written.index);
+          result += "${Fez.util.htmlAttr(" + JSON.stringify(written[1]) + ", " + expr + ")}";
+        } else if (attrContext) {
+          result += '"${Fez.util.htmlEscape(' + expr + ')}"';
+        } else if (/^on[a-z]+$/i.test(quotedAttrContext(text, i)?.name || "")) {
+          result += "${Fez.util.htmlEscape(Fez.util.jsEscape(" + expr + "))}";
+        } else {
+          result += "${Fez.util.htmlEscape(" + expr + ")}";
         }
       }
-      return;
-    } else if (config.js) {
-      src = config.js;
-      elementType = "script";
-      for (const [key, value] of Object.entries(config)) {
-        if (key !== "js" && key !== "module") {
-          attributes[key] = value;
-        }
-      }
-      if (config.module) {
-        attributes.type = "module";
-      }
-    } else if (config.css) {
-      src = config.css;
-      elementType = "link";
-      attributes.rel = "stylesheet";
-      for (const [key, value] of Object.entries(config)) {
-        if (key !== "css") {
-          attributes[key] = value;
-        }
-      }
+      i = endIndex + 1;
+      continue;
+    }
+    if (text[i] === "$" && text[i + 1] === "{") {
+      result += "\\$";
+    } else if (text[i] === "\\") {
+      result += "\\\\";
     } else {
-      throw new Error('head requires either "script", "js" or "css" property');
+      result += text[i];
     }
-    const assignModule = () => {
-      if (config.module && elementType === "script") {
-        import(src).then((module) => {
-          window[config.module] = module.default || module[config.module] || module;
-        }).catch((error) => {
-          console.error(`Error importing module ${config.module}:`, error);
-        });
-      }
-    };
-    const attrName = elementType === "link" ? "href" : "src";
-    const existingNode = Array.from(document.querySelectorAll(elementType)).find(
-      (n2) => n2.getAttribute(attrName) === src || n2[attrName] === src
-    );
-    if (existingNode) {
-      assignModule();
-      if (callback) {
-        callback();
-      }
-      return existingNode;
-    }
-    const element = document.createElement(elementType);
-    if (elementType === "link") {
-      element.href = src;
-    } else {
-      element.src = src;
-    }
-    for (const [key, value] of Object.entries(attributes)) {
-      element.setAttribute(key, value);
-    }
-    if (callback || config.module) {
-      element.onload = () => {
-        assignModule();
-        if (callback) {
-          callback();
-        }
-      };
-    }
-    document.head.appendChild(element);
-    return element;
-  };
-  Fez3.req = request;
-  util.darkenColor = (color, percent = 20) => {
-    const num2 = parseInt(color.replace("#", ""), 16);
-    const amt = Math.round(2.55 * percent);
-    const R = (num2 >> 16) - amt;
-    const G = (num2 >> 8 & 255) - amt;
-    const B = (num2 & 255) - amt;
-    return "#" + (16777216 + (R < 255 ? R < 1 ? 0 : R : 255) * 65536 + (G < 255 ? G < 1 ? 0 : G : 255) * 256 + (B < 255 ? B < 1 ? 0 : B : 255)).toString(16).slice(1);
-  };
-  util.lightenColor = (color, percent = 20) => {
-    const num2 = parseInt(color.replace("#", ""), 16);
-    const amt = Math.round(2.55 * percent);
-    const R = (num2 >> 16) + amt;
-    const G = (num2 >> 8 & 255) + amt;
-    const B = (num2 & 255) + amt;
-    return "#" + (16777216 + (R < 255 ? R < 1 ? 0 : R : 255) * 65536 + (G < 255 ? G < 1 ? 0 : G : 255) * 256 + (B < 255 ? B < 1 ? 0 : B : 255)).toString(16).slice(1);
-  };
-  util.htmlEscape = (text) => {
-    if (text == null) {
-      return "";
-    }
-    return String(text).replaceAll("&", "&amp;").replaceAll("'", "&apos;").replaceAll('"', "&quot;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
-  };
-  util.htmlAttr = (name, value) => htmlAttr(name, value, util.htmlEscape);
-  util.styleProp = styleProp;
-  util.jsEscape = (value) => {
-    if (value == null) {
-      return "";
-    }
-    return JSON.stringify(String(value)).slice(1, -1).replace(/['`$]/g, "\\$&");
-  };
-  Fez3._.domRoot = (data, name = "div") => {
-    if (data instanceof Node) {
-      return data;
-    } else {
-      const root = document.createElement(name);
-      root.innerHTML = data;
-      return root;
-    }
-  };
-  util.activateNode = (node, klass = "active") => {
-    if (!node || !node.parentElement) {
-      return;
-    }
-    Array.from(node.parentElement.children).forEach((child) => {
-      child.classList.remove(klass);
-    });
-    node.classList.add(klass);
-  };
-  util.isTrue = (val) => {
-    return ["1", "true", "on"].includes(String(val).toLowerCase());
-  };
-  util.uid = /* @__PURE__ */ (() => {
-    let seq = 111;
-    return () => "fez_uid_" + (++seq).toString(32);
-  })();
-  Fez3._.POINTER_SEQ = 0;
-  Fez3._.POINTER = {};
-  Fez3._.POINTER_CREATED = {};
-  Fez3.pointer = (func, opts = {}) => {
-    if (typeof func === "function") {
-      const uid = ++Fez3._.POINTER_SEQ;
-      if (opts.persist) {
-        Fez3._.POINTER[uid] = func;
-      } else {
-        Fez3._.POINTER_CREATED[uid] = Date.now();
-        Fez3._.POINTER[uid] = (...args) => {
-          const result = func(...args);
-          delete Fez3._.POINTER[uid];
-          delete Fez3._.POINTER_CREATED[uid];
-          return result;
-        };
-      }
-      return `Fez._.POINTER[${uid}]`;
-    }
-  };
-  Fez3._.sweepPointers = () => {
-    const cutoff = Date.now() - 5 * 60 * 1e3;
-    for (const uid of Object.keys(Fez3._.POINTER_CREATED)) {
-      if (Fez3._.POINTER_CREATED[uid] < cutoff) {
-        delete Fez3._.POINTER[uid];
-        delete Fez3._.POINTER_CREATED[uid];
-      }
-    }
-  };
-  if (typeof document !== "undefined") {
-    setInterval(Fez3._.sweepPointers, 60 * 1e3);
+    i++;
   }
-  Fez3.getFunction = (pointer) => {
-    if (!pointer) {
-      return () => {
-      };
-    } else if (typeof pointer === "function") {
-      return pointer;
-    } else if (typeof pointer === "string") {
-      const arrowFuncPattern = /^\s*(?:async\s*)?(?:\([^)]*\)|\w+)\s*=>/;
-      const functionPattern = /^\s*function\s*\(/;
-      if (arrowFuncPattern.test(pointer) || functionPattern.test(pointer)) {
-        return evaluate("Fez.getFunction(string)", "return " + pointer)();
-      } else if (pointer.includes(".") && !pointer.includes("(")) {
-        return evaluate("Fez.getFunction(string)", `return function() { return ${pointer}(); }`);
-      } else {
-        return evaluate("Fez.getFunction(string)", pointer);
+  if (blockStack.length) {
+    throw new Error(`{${blockStack[blockStack.length - 1].open}} is never closed`);
+  }
+  closeConsts(rootFrame);
+  if (typeof Fez !== "undefined" && Fez.LOG) {
+    const dynamicFezThis = result.match(/fez-this="[^"]*\{[^}]+\}[^"]*"/g);
+    if (dynamicFezThis) {
+      console.warn(
+        `Fez <${componentName}>: Dynamic fez-this values won't get auto-ID for DOM differ matching:`,
+        dynamicFezThis
+      );
+    }
+  }
+  if (handlers) {
+    result = result.replace(
+      /\u0001(\d+)\u0001/g,
+      (_, index2) => "${fez.fezGlobals.setHandler(" + handlers[index2] + ")}"
+    );
+  }
+  return result;
+}
+var HANDLER_ENTITIES = {
+  "&lt;": "<",
+  "&gt;": ">",
+  "&amp;": "&",
+  "&quot;": '"',
+  "&#39;": "'",
+  "&apos;": "'"
+};
+function rewritePrecompiledHandlers(tag, handlers) {
+  const attrs = scanAttributes(tag);
+  const events = attrs.filter((a) => /^on[a-z]+$/i.test(a.name) && a.value.trim());
+  const use = attrs.find((a) => a.name === "fez-use" && a.quote === "{");
+  if (!events.length && !use) {
+    return tag;
+  }
+  const park = (source) => `${handlers.push(source) - 1}`;
+  let out = "";
+  let pos = 0;
+  for (const attr of attrs) {
+    if (attr === use || events.includes(attr)) {
+      out += tag.slice(pos, attr.start);
+      pos = attr.end;
+    }
+  }
+  out += tag.slice(pos);
+  let extra = "";
+  if (use) {
+    extra += ` fez-use="@{UID}:${park(`(${use.value.trim()})`)}"`;
+  }
+  if (events.length) {
+    const list = events.map((a) => `${a.name.slice(2).toLowerCase()}:${park(handlerFunction(a))}`);
+    extra += ` fez-on="{UID} ${list.join(" ")}"`;
+  }
+  return out.replace(/\s*(\/?>)$/, `${extra}$1`);
+}
+function handlerFunction(attr) {
+  const value = attr.value.trim();
+  if (attr.quote !== "{") {
+    return `function (event) {
+${handlerBody(value)}
+}`;
+  }
+  if (isArrowFunction(value)) {
+    return `function (event) {
+(${value}).call(this, event);
+}`;
+  }
+  if (/^[A-Za-z_$][\w$]*$/.test(value)) {
+    return `function (event) {
+${value}(event);
+}`;
+  }
+  return `function (event) {
+const _fezHandler = (${value});
+if (typeof _fezHandler === 'function') _fezHandler.call(this, event);
+}`;
+}
+function handlerBody(code) {
+  code = code.replace(/&(?:lt|gt|amp|quot|#39|apos);/g, (e) => HANDLER_ENTITIES[e]);
+  let out = "";
+  let i = 0;
+  while (i < code.length) {
+    const ch = code[i];
+    if (ch === "\\" && (code[i + 1] === "{" || code[i + 1] === "}")) {
+      out += code[i + 1];
+      i += 2;
+    } else if (ch === "'" || ch === '"') {
+      let j = i + 1;
+      let literal = "";
+      let interpolated = false;
+      while (j < code.length && code[j] !== ch) {
+        if (code[j] === "\\") {
+          literal += code.slice(j, j + 2);
+          j += 2;
+        } else if (code[j] === "{") {
+          const { expression, endIndex } = extractBracedExpression(code, j);
+          literal += "${" + expression.trim() + "}";
+          interpolated = true;
+          j = endIndex + 1;
+        } else {
+          literal += code[j] === "`" ? "\\`" : code[j] === "$" && code[j + 1] === "{" ? "\\$" : code[j];
+          j++;
+        }
+      }
+      out += interpolated ? "`" + literal + "`" : code.slice(i, j + 1);
+      i = j + 1;
+    } else if (ch === "`") {
+      let j = i + 1;
+      while (j < code.length && code[j] !== "`") {
+        j += code[j] === "\\" ? 2 : 1;
+      }
+      out += code.slice(i, j + 1);
+      i = j + 1;
+    } else if (ch === "{") {
+      const { expression, endIndex } = extractBracedExpression(code, i);
+      const expr = expression.trim();
+      out += /^(\w+|"\w+"|'\w+')\s*:/.test(expr) ? `{${expression}}` : `(${expr})`;
+      i = endIndex + 1;
+    } else {
+      out += ch;
+      i++;
+    }
+  }
+  return out;
+}
+var DIRECTIVE_HINTS = {
+  "@debug": "use {@json value} or console.log in beforeRender()",
+  "#snippet": "use a child component, or {@block name}...{/block} for static markup",
+  "@render": "pass markup as a child component or slot"
+};
+function directiveHint(expr) {
+  const hint = DIRECTIVE_HINTS[expr.match(/^[#@][a-z]+/)?.[0]];
+  return hint ? ` - ${hint}` : "";
+}
+function rejectForeignAttrs(tag) {
+  for (const attr of scanAttributes(tag)) {
+    if (/^on:/.test(attr.name)) {
+      throw new Error(
+        `${attr.name} is Svelte syntax - write on${attr.name.slice(3).split("|")[0]}={...}`
+      );
+    }
+    if (/^bind:/.test(attr.name)) {
+      throw new Error(`${attr.name} is Svelte syntax - use fez:bind="state.key" on inputs`);
+    }
+  }
+  return tag;
+}
+function insideTag(text, pos) {
+  return text.lastIndexOf("<", pos) > text.lastIndexOf(">", pos);
+}
+var ELSE_IF_RE = /^:?(?:else\s+if|elseif|elsif)\s+/;
+function escapeLiteralAttr(value) {
+  return value.replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("\\", "\\\\").replaceAll("`", "\\`").replaceAll("${", "\\${");
+}
+function findAssignment(decl) {
+  let depth = 0;
+  for (let i = 0; i < decl.length; i++) {
+    const ch = decl[i];
+    if ("([{".includes(ch)) {
+      depth++;
+    } else if (")]}".includes(ch)) {
+      depth--;
+    } else if (ch === "=" && !depth && !"=<>!".includes(decl[i - 1]) && !"=>".includes(decl[i + 1])) {
+      return i;
+    }
+  }
+  return -1;
+}
+function injectEachKeys(text) {
+  if (!/\{#each\s[^}]*\)\s*\}/.test(text)) {
+    return text;
+  }
+  let out = "";
+  let pos = 0;
+  let pendingKey = null;
+  while (pos < text.length) {
+    const ch = text[pos];
+    if (ch === "\\" && text[pos + 1] === "{") {
+      out += "\\{";
+      pos += 2;
+    } else if (ch === "{") {
+      let end;
+      try {
+        end = extractBracedExpression(text, pos).endIndex;
+      } catch {
+        end = pos;
+      }
+      let directive = text.slice(pos, end + 1);
+      const keyed = directive.match(/^\{(#each\s[\s\S]*\sas\s[\s\S]*?)\s*\(([\s\S]+)\)\s*\}$/);
+      if (keyed && balanced(keyed[2])) {
+        directive = `{${keyed[1]}}`;
+        pendingKey = keyed[2].trim();
+      }
+      out += directive;
+      pos = end + 1;
+    } else if (ch === "<" && /[a-zA-Z]/.test(text[pos + 1] || "")) {
+      const end = scanTagEnd(text, pos + 1);
+      if (end < 0) {
+        out += text.slice(pos);
+        break;
+      }
+      let tag = text.slice(pos, end + 1);
+      if (pendingKey !== null) {
+        if (!scanAttributes(tag).some((a) => a.name === "key")) {
+          tag = tag.replace(/^(<[a-zA-Z][\w:-]*)/, `$1 key={${pendingKey}}`);
+        }
+        pendingKey = null;
+      }
+      out += tag;
+      pos = end + 1;
+    } else {
+      out += ch;
+      pos++;
+    }
+  }
+  return out;
+}
+function balanced(expr) {
+  let depth = 0;
+  for (const ch of expr) {
+    depth += ch === "(" ? 1 : ch === ")" ? -1 : 0;
+    if (depth < 0) {
+      return false;
+    }
+  }
+  return depth === 0;
+}
+function rewriteStyleDirectives(tag) {
+  if (!/\sstyle:[\w-]+=/.test(tag)) {
+    return tag;
+  }
+  const attrs = scanAttributes(tag);
+  const directives = attrs.filter((a) => a.name.startsWith("style:"));
+  if (!directives.length) {
+    return tag;
+  }
+  const styleAttr = attrs.find((a) => a.name === "style");
+  const dropped = /* @__PURE__ */ new Set([...directives, styleAttr]);
+  let out = "";
+  let pos = 0;
+  for (const attr of attrs) {
+    if (dropped.has(attr)) {
+      out += tag.slice(pos, attr.start);
+      pos = attr.end;
+    }
+  }
+  out += tag.slice(pos);
+  let base = !styleAttr ? "" : styleAttr.quote === "{" ? `{${styleAttr.value}}` : styleAttr.value.trim();
+  if (base && !base.endsWith(";")) {
+    base += ";";
+  }
+  const props = directives.map((d) => `{Fez.util.styleProp('${d.name.slice(6)}', (${d.value}))}`).join("");
+  return out.replace(/\s*(\/?>)$/, ` style="${base}${props}"$1`);
+}
+function rewriteColonProps(tag) {
+  if (!/\s:[\w-]+=/.test(tag)) {
+    return tag;
+  }
+  let out = "";
+  let pos = 0;
+  for (const attr of scanAttributes(tag)) {
+    const expr = attr.value.trim();
+    if (attr.name.length < 2 || attr.name[0] !== ":" || !attr.quote || !expr) {
+      continue;
+    }
+    out += tag.slice(pos, attr.start);
+    out += ` ${attr.name}={\`Fez(\${UID}).fezGlobals.value(\${fez.fezGlobals.set((${expr}))})\`}`;
+    pos = attr.end;
+  }
+  return out + tag.slice(pos);
+}
+function rewriteClassDirectives(tag) {
+  if (!/\sclass:[\w-]+=/.test(tag)) {
+    return tag;
+  }
+  const attrs = scanAttributes(tag);
+  const directives = attrs.filter((a) => a.name.startsWith("class:"));
+  if (!directives.length) {
+    return tag;
+  }
+  const classAttr = attrs.find((a) => a.name === "class");
+  const dropped = /* @__PURE__ */ new Set([...directives, classAttr]);
+  let out = "";
+  let pos = 0;
+  for (const attr of attrs) {
+    if (dropped.has(attr)) {
+      out += tag.slice(pos, attr.start);
+      pos = attr.end;
+    }
+  }
+  out += tag.slice(pos);
+  const base = !classAttr ? "" : classAttr.quote === "{" ? `{${classAttr.value}}` : classAttr.value;
+  const ternaries = directives.map((d) => ` {(${d.value}) ? '${d.name.slice(6)}' : ''}`).join("");
+  return out.replace(/\s*(\/?>)$/, ` class="${(base + ternaries).trim()}"$1`);
+}
+function autoInjectKeys(text) {
+  let keyCounter = 0;
+  const scopeStack = [];
+  let result = "";
+  let pos = 0;
+  const injectTag = (tag) => {
+    const attrs = scanAttributes(tag);
+    let extra = "";
+    const suffix = scopeStack.map((s) => {
+      if (s.type === "loop" && !s.inElse) {
+        return `-{_fezI${s.depth}}`;
+      }
+      return s.type === "key" ? `-k{Fez.util.fnv1(String(${s.expr}))}` : "";
+    }).join("");
+    if (!attrs.some((a) => a.name === "key")) {
+      const name = scopeStack.some((s) => s.type === "key") ? "key" : "fez-key";
+      extra += ` ${name}="${keyCounter++}${suffix}"`;
+    }
+    const fezThis = attrs.find((a) => a.name === "fez-this");
+    if (fezThis?.quote === '"' && !fezThis.value.includes("{") && !attrs.some((a) => a.name === "id")) {
+      extra += ` id="fez-{UID}-${fezThis.value.replace(/[^a-zA-Z0-9]/g, "-")}${suffix}"`;
+    }
+    return tag.endsWith("/>") ? tag.slice(0, -2) + extra + "/>" : tag.slice(0, -1) + extra + ">";
+  };
+  while (pos < text.length) {
+    const ch = text[pos];
+    if (ch === "\\" && text[pos + 1] === "{") {
+      result += "\\{";
+      pos += 2;
+    } else if (ch === "{") {
+      let end;
+      try {
+        end = extractBracedExpression(text, pos).endIndex;
+      } catch {
+        end = pos;
+      }
+      const directive = text.slice(pos + 1, end).trim();
+      if (/^#key /.test(directive)) {
+        scopeStack.push({ type: "key", expr: directive.slice(5).trim() });
+      } else if (/^#(if|unless|await) /.test(directive)) {
+        scopeStack.push({ type: "block" });
+      } else if (/^#(each|for) /.test(directive)) {
+        const depth = scopeStack.filter((s) => s.type === "loop").length;
+        scopeStack.push({ type: "loop", depth, inElse: false });
+      } else if (/^\/(if|unless|await|each|for|key)$/.test(directive)) {
+        scopeStack.pop();
+      } else if (directive === ":else" || directive === "else" || ELSE_IF_RE.test(directive)) {
+        const top = scopeStack[scopeStack.length - 1];
+        if (top?.type === "loop") {
+          top.inElse = true;
+        }
+      }
+      result += text.slice(pos, end + 1);
+      pos = end + 1;
+    } else if (ch === "<" && /[a-zA-Z]/.test(text[pos + 1] || "")) {
+      const end = scanTagEnd(text, pos + 1);
+      if (end < 0) {
+        result += text.slice(pos);
+        break;
+      }
+      result += injectTag(text.slice(pos, end + 1));
+      pos = end + 1;
+    } else {
+      result += ch;
+      pos++;
+    }
+  }
+  return result;
+}
+
+// src/fez/lib/template.js
+var cache2 = /* @__PURE__ */ new Map();
+function createTemplate(text, opts = {}) {
+  if (opts.scope) {
+    return createTemplateCompiler(normalizeTemplateText(text, opts), opts);
+  }
+  const cacheKey = `${opts.name || ""}\0${opts.strict ? 1 : 0}\0${text}`;
+  if (cache2.has(cacheKey)) {
+    return cache2.get(cacheKey);
+  }
+  const normalized = normalizeTemplateText(text, opts);
+  const fn = createTemplateCompiler(normalized, opts);
+  cache2.set(cacheKey, fn);
+  return fn;
+}
+function slotTemplate(html) {
+  const tag = html.match(/<slot(\s[^>]*)?>/);
+  const has = (attr) => !!tag && new RegExp(`\\s${attr}(?=[\\s>\\/=])`).test(tag[0]);
+  const slotUnwrap = has("unwrap");
+  return {
+    slotUnwrap,
+    slotLive: !!tag && !slotUnwrap && !has("rebuild"),
+    html: html.replace(/<slot(\s[^>]*)?>/, '<div class="fez-slot" fez-keep="default-slot"$1>').replace("</slot>", "</div>")
+  };
+}
+function htmlTemplate(html, opts) {
+  const slot = slotTemplate(closeCustomTags(html));
+  let render;
+  return {
+    fezSlotUnwrap: slot.slotUnwrap,
+    fezSlotLive: slot.slotLive,
+    fezHtmlFunc: (ctx) => (render ||= createTemplate(slot.html, opts))(ctx)
+  };
+}
+function normalizeTemplateText(text, opts = {}) {
+  if (hasLegacySyntax(text)) {
+    return convertLegacySyntax(text, opts.name);
+  }
+  return text;
+}
+function hasLegacySyntax(text) {
+  return text.includes("{{") && text.includes("}}");
+}
+function convertLegacySyntax(text, componentName) {
+  text = text.replace(/\{\{block\s+(\w+)\s*\}\}/g, "{@block $1}");
+  text = text.replace(/\{\{\/block\}\}/g, "{/block}");
+  text = text.replace(/\{\{block:([\w\-]+)\s*\}\}/g, "{@block:$1}");
+  text = text.replace(/\{\{#?if\s+(.*?)\}\}/g, "{#if $1}");
+  text = text.replace(/\{\{\/if\}\}/g, "{/if}");
+  text = text.replace(/\{\{#?unless\s+(.*?)\}\}/g, "{#unless $1}");
+  text = text.replace(/\{\{\/unless\}\}/g, "{/unless}");
+  text = text.replace(/\{\{:?else\s+if\s+(.*?)\}\}/g, "{:else if $1}");
+  text = text.replace(/\{\{:?elsif\s+(.*?)\}\}/g, "{:else if $1}");
+  text = text.replace(/\{\{:?elseif\s+(.*?)\}\}/g, "{:else if $1}");
+  text = text.replace(/\{\{:?else\}\}/g, "{:else}");
+  text = text.replace(/\{\{#?for\s+(.*?)\}\}/g, "{#for $1}");
+  text = text.replace(/\{\{\/for\}\}/g, "{/for}");
+  text = text.replace(/\{\{#?each\s+(.*?)\}\}/g, "{#each $1}");
+  text = text.replace(/\{\{\/each\}\}/g, "{/each}");
+  text = text.replace(/\{\{#?(?:raw|html)\s+(.*?)\}\}/g, "{@html $1}");
+  text = text.replace(/\{\{json\s+(.*?)\}\}/g, "{@json $1}");
+  text = text.replace(/\{\{\s*(.*?)\s*\}\}/g, "{$1}");
+  if (componentName) {
+    console.warn(`Fez component "${componentName}" uses old {{ ... }} notation, converting.`);
+  }
+  return text;
+}
+
+// src/fez/defaults-compiler.js
+function loadCompilerDefaults(Fez3) {
+  Fez3(
+    "fez-inline",
+    class {
+      // renders inline so it can sit inside running text
+      NAME = "span";
+      init(props) {
+        const source = document.createElement("template");
+        source.innerHTML = this.root._fezSignature || "";
+        const template = decodeExpressionEntities(
+          (source.content.firstElementChild?.innerHTML || "").trim()
+        );
+        this.root.innerHTML = "";
+        this._fezSlotNodes = this._fezChildNodes = void 0;
+        if (template) {
+          this.fezHtmlFunc = Fez3._.createTemplate(template, {
+            name: "fez-inline"
+          });
+        }
+        if (props.state) {
+          Object.assign(this.state, props.state);
+        }
       }
     }
-    return () => {
-    };
-  };
-  util.onReady = (callback) => {
-    if (typeof document === "undefined") {
-      callback();
-    } else if (document.readyState === "loading") {
-      document.addEventListener(
-        "DOMContentLoaded",
-        () => {
-          callback();
-        },
-        { once: true }
-      );
-    } else {
-      callback();
+  );
+  Fez3(
+    "fez-demo-nav",
+    class {
+      PROPS = {
+        for: { type: String, default: "" },
+        offset: { type: Number, default: 16 }
+      };
+      init() {
+        this.state.items = [];
+        this.state.activeIndex = -1;
+        this.state.markerTop = 0;
+        this.state.markerHeight = 0;
+        this.state.open = false;
+        this.state.filter = "";
+        this.state.visible = [];
+      }
+      // list rendered by the panel - keeps the original index so data-index,
+      // the marker and activeIndex stay valid while filtered
+      beforeRender() {
+        const query = String(this.state.filter || "").trim().toLowerCase();
+        this.state.visible = (this.state.items || []).map((name, index2) => ({ name, index: index2 })).filter((item) => !query || item.name.toLowerCase().includes(query));
+      }
+      onMount() {
+        this.loadComponents();
+        this.on("scroll", this.updateActive, { throttle: 50 });
+        this.on("resize", this.updateMarker, { throttle: 100 });
+        this.on("hashchange", this.syncToHash);
+        this.on(this.root, "click", this.handleClick);
+        this.on(document, "click", this.closeOnOutsideClick);
+        if (this.props.for) {
+          if (this.props.for === this.globalState.demoSelected) {
+            this.whenSectionsReady(() => this.reveal());
+          }
+        } else if (Fez3.state.get("demoNavReveal")) {
+          Fez3.state.set("demoNavReveal", false);
+          this.reveal();
+        }
+      }
+      // marker tracks the active link, so re-measure after every render
+      afterRender() {
+        this.setTimeout(() => this.updateMarker(), 0);
+      }
+      // components keep registering while the demo list loads - wait until the
+      // count is stable between two polls before trusting it
+      loadComponents(lastCount = -1) {
+        const names = Fez3.index.withDemo().sort();
+        if (!names.length || names.length !== lastCount) {
+          this.setTimeout(() => this.loadComponents(names.length), 200);
+          return;
+        }
+        this.state.items = names;
+        this.setTimeout(() => this.syncToHash() || this.updateActive(), 0);
+      }
+      // sections render async, one fetch per component - poll until every demo
+      // component has its anchor on the page (or give up after ~3s)
+      whenSectionsReady(callback, tries = 0) {
+        const names = Fez3.index.withDemo();
+        const ready = names.length && names.every((name) => document.getElementById(this.sectionId(name)));
+        if (ready || tries > 30) {
+          this.setTimeout(callback, 0);
+        } else {
+          this.setTimeout(() => this.whenSectionsReady(callback, tries + 1), 100);
+        }
+      }
+      sectionId(name) {
+        return `fez-demo-${String(name).replace(/[^a-z0-9_-]/gi, "-")}`;
+      }
+      toggle() {
+        this.state.open = !this.state.open;
+        this.state.filter = "";
+        if (this.state.open) {
+          this.setTimeout(() => this.updateMarker(), 0);
+        }
+      }
+      closeOnOutsideClick(event) {
+        if (this.state.open && !this.root.contains(event.target)) {
+          this.state.open = false;
+        }
+      }
+      onFilter(value) {
+        this.state.filter = value;
+        this.setTimeout(() => this.updateMarker(), 0);
+      }
+      onFilterKey(event) {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          if (this.state.filter) {
+            this.clearFilter();
+          } else {
+            this.state.open = false;
+          }
+          return;
+        }
+        if (event.key === "Enter") {
+          event.preventDefault();
+          const first = this.state.visible[0];
+          if (first) {
+            this.select(first.name);
+          }
+        }
+      }
+      clearFilter() {
+        this.state.filter = "";
+        const input = this.find(".fez-demo-nav-filter");
+        if (input) {
+          input.value = "";
+          input.focus();
+        }
+        this.setTimeout(() => this.updateMarker(), 0);
+      }
+      syncToHash() {
+        const id = window.location.hash.slice(1);
+        const name = id && this.state.items.find((item) => this.sectionId(item) === id);
+        if (name) {
+          if (this.globalState.demoSelected !== name) {
+            this.globalState.demoSelected = name;
+          }
+          return true;
+        }
+        if (!id && this.globalState.demoSelected) {
+          this.globalState.demoSelected = "";
+        }
+        return false;
+      }
+      handleClick(event) {
+        const link = event.target?.closest?.(".fez-demo-nav-link");
+        if (!link) {
+          return;
+        }
+        event.preventDefault();
+        const index2 = Number(link.dataset.index);
+        if (Number.isFinite(index2) && this.state.items[index2]) {
+          this.select(this.state.items[index2]);
+        }
+      }
+      select(name) {
+        this.state.open = false;
+        this.state.filter = "";
+        if (window.history?.replaceState) {
+          window.history.replaceState(null, "", `#${this.sectionId(name)}`);
+        }
+        if (this.globalState.demoSelected === name) {
+          this.revealSection(name);
+        } else {
+          this.globalState.demoSelected = name;
+        }
+      }
+      clearSelection(event) {
+        event?.preventDefault?.();
+        event?.stopPropagation?.();
+        this.state.open = false;
+        if (window.history?.replaceState) {
+          window.history.replaceState(null, "", window.location.pathname + window.location.search);
+        }
+        Fez3.state.set("demoNavReveal", true);
+        this.globalState.demoSelected = "";
+      }
+      scrollTo(node) {
+        if (!node?.getBoundingClientRect) {
+          return;
+        }
+        const top = node.getBoundingClientRect().top + window.scrollY - this.props.offset;
+        window.scrollTo({ top: Math.max(top, 0), behavior: "auto" });
+      }
+      reveal() {
+        this.scrollTo(this.root);
+      }
+      revealSection(name) {
+        const picker = document.querySelector(`.fez-demo-nav-box[data-for="${name}"]`);
+        this.scrollTo(picker || document.getElementById(this.sectionId(name)));
+      }
+      updateActive() {
+        const items = this.state.items;
+        if (!items.length) {
+          return;
+        }
+        if (!this.globalState.demoSelected && !window.location.hash && window.scrollY < 20) {
+          this.state.activeIndex = -1;
+          this.updateMarker(-1);
+          return;
+        }
+        const viewportHeight = window.innerHeight || document.documentElement?.clientHeight || 800;
+        const focusLine = Math.min(viewportHeight * 0.35, 260);
+        let nextIndex = this.state.activeIndex;
+        items.forEach((name, index2) => {
+          const section = document.getElementById(this.sectionId(name));
+          if (!section?.getBoundingClientRect) {
+            return;
+          }
+          if (section.getBoundingClientRect().top <= focusLine) {
+            nextIndex = index2;
+          }
+        });
+        if (this.state.activeIndex !== nextIndex) {
+          this.state.activeIndex = nextIndex;
+        }
+        this.updateMarker(nextIndex);
+      }
+      updateMarker(index2 = this.state.activeIndex) {
+        if (index2 < 0) {
+          if (this.state.markerTop !== 0) {
+            this.state.markerTop = 0;
+          }
+          if (this.state.markerHeight !== 0) {
+            this.state.markerHeight = 0;
+          }
+          return;
+        }
+        const list = this.find(".fez-demo-nav-list");
+        if (!list?.getBoundingClientRect) {
+          return;
+        }
+        const activeLink = this.find(`[data-index="${index2}"]`);
+        if (!activeLink?.getBoundingClientRect) {
+          if (this.state.markerHeight !== 0) {
+            this.state.markerHeight = 0;
+          }
+          return;
+        }
+        const listRect = list.getBoundingClientRect();
+        const activeRect = activeLink.getBoundingClientRect();
+        const markerTop = Math.round(activeRect.top - listRect.top);
+        const markerHeight = Math.round(activeRect.height);
+        if (this.state.markerTop !== markerTop) {
+          this.state.markerTop = markerTop;
+        }
+        if (this.state.markerHeight !== markerHeight) {
+          this.state.markerHeight = markerHeight;
+        }
+      }
+      CSS() {
+        return `.fez-demo-nav-box {
+    position: relative;
+    z-index: 20;
+    box-sizing: border-box;
+    width: min(420px, 100%);
+    margin: 0 auto;
+    text-align: left;
+  }
+
+  .fez-demo-nav-control {
+    display: flex;
+    align-items: center;
+    width: 100%;
+    min-height: 46px;
+    margin: 0 auto;
+    border: 1px solid #dedede;
+    border-radius: 999px;
+    background: #fff;
+    color: #20242c;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
+  }
+
+  .fez-demo-nav-toggle {
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    flex: 1 1 auto;
+    gap: 10px;
+    min-width: 0;
+    min-height: 44px;
+    padding: 6px 10px 6px 7px;
+    border: 0;
+    border-radius: 999px;
+    background: transparent;
+    color: #20242c;
+    font: inherit;
+    line-height: 1;
+    cursor: pointer;
+  }
+
+  .fez-demo-nav-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+    width: 32px;
+    height: 32px;
+    border-radius: 999px;
+    background: #20242c;
+    color: #fff;
+    font-size: 15px;
+    font-weight: 800;
+  }
+
+  .fez-demo-nav-current {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    color: #242424;
+    font-size: 15px;
+    font-weight: 650;
+    line-height: 1.2;
+    text-align: left;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .fez-demo-nav-current.placeholder {
+    color: #9a9a9a;
+    font-weight: 500;
+  }
+
+  .fez-demo-nav-clear {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+    width: 32px;
+    height: 32px;
+    margin-right: 7px;
+    border: 0;
+    border-radius: 999px;
+    background: transparent;
+    color: #8a8a8a;
+    font: inherit;
+    font-size: 20px;
+    line-height: 1;
+    cursor: pointer;
+  }
+
+  .fez-demo-nav-clear:hover {
+    background: #f0f0f0;
+    color: #222;
+  }
+
+  .fez-demo-nav-panel {
+    position: absolute;
+    top: calc(100% + 8px);
+    left: 0;
+    right: 0;
+    box-sizing: border-box;
+    max-height: min(60vh, 520px);
+    overflow: auto;
+    padding: 14px 16px 14px 14px;
+    border: 1px solid #e3e3e3;
+    border-radius: 10px;
+    background: #fff;
+    box-shadow: 0 16px 42px rgba(0, 0, 0, 0.16);
+  }
+
+  .fez-demo-nav-filter-wrap {
+    position: sticky;
+    top: -14px;
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    margin: -14px -16px 12px -14px;
+    padding: 14px 16px 10px 14px;
+    background: #fff;
+  }
+
+  .fez-demo-nav-filter {
+    box-sizing: border-box;
+    width: 100%;
+    padding: 9px 32px 9px 12px;
+    border: 1px solid #dedede;
+    border-radius: 8px;
+    background: #fff;
+    color: #20242c;
+    font: inherit;
+    font-size: 14px;
+    line-height: 1.2;
+    outline: none;
+  }
+
+  .fez-demo-nav-filter:focus {
+    border-color: #20242c;
+  }
+
+  .fez-demo-nav-filter-clear {
+    flex: 0 0 auto;
+    margin-left: -30px;
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    border: 0;
+    border-radius: 999px;
+    background: transparent;
+    color: #8a8a8a;
+    font: inherit;
+    font-size: 15px;
+    line-height: 1;
+    cursor: pointer;
+  }
+
+  .fez-demo-nav-filter-clear:hover {
+    background: #f0f0f0;
+    color: #222;
+  }
+
+  .fez-demo-nav-empty {
+    padding: 9px 0 9px 28px;
+    color: #9a9a9a;
+    font-size: 15px;
+  }
+
+  .fez-demo-nav-list {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+    margin: 0;
+    padding: 0 0 0 3px;
+    border-left: 4px solid #e7e7e7;
+  }
+
+  .fez-demo-nav-marker {
+    position: absolute;
+    left: -4px;
+    top: 0;
+    width: 4px;
+    height: var(--marker-height, 40px);
+    background: #222;
+    transform: translateY(var(--marker-top, 0px));
+    transition: transform 180ms ease, height 180ms ease;
+  }
+
+  .fez-demo-nav-link {
+    display: block;
+    padding: 9px 0 9px 28px;
+    color: #8f8f8f;
+    font-size: 15px;
+    line-height: 1.35;
+    text-decoration: none;
+    overflow-wrap: anywhere;
+    transition: color 160ms ease, font-weight 160ms ease;
+  }
+
+  .fez-demo-nav-link:hover,
+  .fez-demo-nav-link.active {
+    color: #242424;
+  }
+
+  .fez-demo-nav-link.active {
+    font-weight: 650;
+  }`;
+      }
+      HTML() {
+        return `<nav class="fez-demo-nav-box {globalState.demoSelected ? 'is-selected' : ''}" data-for="{props.for}" aria-label="Demo components">
+        <div class="fez-demo-nav-control">
+          <button
+            class="fez-demo-nav-toggle"
+            aria-label="Components"
+            aria-expanded={state.open ? 'true' : 'false'}
+            onclick="fez.toggle()"
+          >
+            <span class="fez-demo-nav-icon" aria-hidden="true">F</span>
+            <span class="fez-demo-nav-current {globalState.demoSelected ? '' : 'placeholder'}">{globalState.demoSelected || 'quick select'}</span>
+          </button>
+          {#if globalState.demoSelected}
+            <button class="fez-demo-nav-clear" aria-label="Clear selection" onclick="fez.clearSelection(event)">X</button>
+          {/if}
+        </div>
+        {#if state.open}
+          <div class="fez-demo-nav-panel" fez:transition="fly, from=top, distance=8, duration=160">
+            <div class="fez-demo-nav-filter-wrap">
+              <input
+                class="fez-demo-nav-filter"
+                type="text"
+                placeholder="Filter components..."
+                aria-label="Filter components"
+                autocomplete="off"
+                spellcheck="false"
+                fez:use="el => el.focus()"
+                value={state.filter}
+                oninput="fez.onFilter(this.value)"
+                onkeydown="fez.onFilterKey(event)"
+              />
+              {#if state.filter}
+                <button class="fez-demo-nav-filter-clear" aria-label="Clear filter" onclick="fez.clearFilter()">X</button>
+              {/if}
+            </div>
+            <div
+              class="fez-demo-nav-list"
+              style="--marker-top: {state.markerTop}px; --marker-height: {state.markerHeight}px;"
+            >
+              <span class="fez-demo-nav-marker" aria-hidden="true"></span>
+              {#each state.visible as item}
+                <a
+                  class="fez-demo-nav-link {state.activeIndex === item.index ? 'active' : ''}"
+                  href="#{fez.sectionId(item.name)}"
+                  data-index={item.index}
+                  aria-current={state.activeIndex === item.index && state.activeIndex >= 0 ? 'page' : 'false'}
+                >{item.name}</a>
+              {/each}
+              {#if !state.visible.length}
+                <div class="fez-demo-nav-empty">No components match.</div>
+              {/if}
+            </div>
+          </div>
+        {/if}
+      </nav>`;
+      }
     }
-  };
-  util.fnv1 = (str) => {
-    let hash2 = 2166136261;
-    for (let i = 0; i < str.length; i++) {
-      hash2 ^= str.charCodeAt(i);
-      hash2 = Math.imul(hash2, 16777619) >>> 0;
-    }
-    return hash2.toString(36);
-  };
-  Fez3._.nameFromPath = (url) => {
-    const clean = String(url).split(/[?#]/)[0];
-    const base = clean.split("/").pop() || "";
-    return base.replace(/\.[^.]*$/, "");
-  };
-  util.untilTrue = (func, pingRate) => {
-    pingRate ||= 200;
-    if (!func()) {
-      setTimeout(() => {
-        util.untilTrue(func, pingRate);
-      }, pingRate);
-    }
-  };
-  const DEFAULT_THROTTLE_DELAY = 200;
-  util.throttle = (func, delay = DEFAULT_THROTTLE_DELAY) => {
-    let lastRun = 0;
-    let timeout;
-    return function(...args) {
-      const now = Date.now();
-      if (now - lastRun >= delay) {
-        func.apply(this, args);
-        lastRun = now;
-      } else {
-        clearTimeout(timeout);
-        timeout = setTimeout(
-          () => {
-            func.apply(this, args);
-            lastRun = Date.now();
-          },
-          delay - (now - lastRun)
+  );
+  Fez3(
+    "fez-demo",
+    class {
+      init(props) {
+        this.state.ready = false;
+        this.state.components = [];
+        this.state.undocumented = [];
+        this.state.filtered = false;
+        this.state.showAllUrl = "";
+        this.state.allComponentsUrl = "";
+        const urlParams = new URLSearchParams(window.location.search);
+        const name = props.name || urlParams.get("fez");
+        const allUrl = new URL(window.location.href);
+        allUrl.searchParams.delete("fez");
+        this.state.allComponentsUrl = allUrl.pathname + allUrl.search + allUrl.hash;
+        if (urlParams.get("fez")) {
+          this.state.showAllUrl = this.state.allComponentsUrl;
+          this.state.filtered = true;
+        }
+        const notFez = (n2) => !n2.startsWith("fez-");
+        let lastCount = 0;
+        let stableTicks = 0;
+        let nameTicks = 0;
+        const checkReady = () => {
+          if (name) {
+            if (Fez3.index[name]?.demo) {
+              this.state.components = [name];
+              this.markReady();
+            } else if (++nameTicks > (Fez3.index[name]?.class ? 20 : 50)) {
+              this.state.components = [];
+              this.markReady();
+            } else {
+              this.setTimeout(checkReady, 100);
+            }
+          } else {
+            const all = Fez3.index.names().filter(notFez);
+            if (all.length > 0 && all.length === lastCount) {
+              stableTicks++;
+            } else {
+              stableTicks = 0;
+            }
+            lastCount = all.length;
+            if (stableTicks >= 2) {
+              this.state.components = Fez3.index.withDemo().filter(notFez).sort();
+              this.state.undocumented = all.filter((n2) => !Fez3.index[n2]?.demo).sort();
+              this.markReady();
+            } else {
+              this.setTimeout(checkReady, 100);
+            }
+          }
+        };
+        checkReady();
+      }
+      markReady() {
+        this.state.ready = true;
+        this.setTimeout(() => {
+          const id = window.location.hash.slice(1);
+          const target = id && document.getElementById(id);
+          if (target) {
+            target.scrollIntoView({ block: "start" });
+          }
+        }, 50);
+      }
+      showHtml(name) {
+        const html = Fez3.index[name]?.demo || "No demo HTML";
+        Fez3.dev.dump("Demo HTML: " + name + "\n\n" + html);
+      }
+      showFez(name) {
+        Fez3.dev.dump(
+          "Fez source: " + name + "\n\n" + (Fez3.index[name]?.source || "Made via raw Fez API, source not available")
         );
       }
-    };
-  };
-  util.isTruthy = (v) => {
-    if (Array.isArray(v)) {
-      return v.length > 0;
+      openSingle(name) {
+        const url = new URL(window.location.href);
+        url.searchParams.set("fez", name);
+        window.location.href = url.toString();
+      }
+      openCodePen(name) {
+        const demo = Fez3.index[name]?.demo || "";
+        const code = Fez3.index[name]?.source || "";
+        const body = [
+          '<link rel="stylesheet" href="//cdn.simplecss.org/simple.css" />\n<script src="//dux.github.io/fez/dist/fez.js"><\/script>',
+          `<!-- FEZ code start -->
+<xmp fez="${name}">
+${code}
+</xmp>
+<!-- FEZ code end -->`,
+          `<!-- HTML code start -->
+${demo}
+<!-- HTML code end -->`
+        ];
+        const data = {
+          title: "Fez component - " + name,
+          html: body.join("\n\n"),
+          css: "body { padding-top: 50px; }",
+          js: "",
+          editors: "100"
+        };
+        const form = document.createElement("form");
+        form.method = "POST";
+        form.action = "https://codepen.io/pen/define";
+        form.target = "_blank";
+        const input = document.createElement("input");
+        input.type = "hidden";
+        input.name = "data";
+        input.value = JSON.stringify(data);
+        form.appendChild(input);
+        document.body.appendChild(form);
+        form.submit();
+        document.body.removeChild(form);
+      }
+      renderDemo(el) {
+        const name = el.dataset.name;
+        Fez3.index.apply(name, el);
+      }
+      renderInfo(el) {
+        const name = el.dataset.name;
+        const data = Fez3.index.get(name);
+        if (data.info) {
+          el.innerHTML = data.info.innerHTML;
+        } else {
+          el.innerHTML = "<em>No info available</em>";
+        }
+      }
+      CSS() {
+        return `:fez {
+        display: block;
+        font-family: system-ui, -apple-system, sans-serif;
+        color: #1f2937;
+        padding: 0 22px 40px;
+        box-sizing: border-box;
+      }
+      .fez-demo-header {
+        display: flex;
+        align-items: center;
+        justify-content: flex-start;
+        padding: 24px 0 18px;
+        margin: 0 auto;
+        max-width: 980px;
+      }
+      .fez-demo-header.is-single {
+        max-width: 1560px;
+      }
+      .fez-demo-brand {
+        display: flex;
+        align-items: baseline;
+        gap: 12px;
+        min-width: 0;
+        text-decoration: none;
+        color: inherit;
+      }
+      .fez-demo-logo {
+        font-size: 22px;
+        font-weight: 750;
+        line-height: 1;
+      }
+      .fez-demo-subtitle {
+        color: #6b7280;
+        font-size: 14px;
+        line-height: 1.3;
+        white-space: nowrap;
+      }
+      .fez-demo-shell {
+        display: block;
+        max-width: 980px;
+        margin: 0 auto;
+      }
+      /* single component view has the whole page to itself, let it breathe */
+      .fez-demo-shell.is-single {
+        max-width: 1560px;
+      }
+      .fez-demo-shell.is-single .fez-demo-item {
+        margin-bottom: 0;
+      }
+      .fez-demo-main {
+        min-width: 0;
+      }
+      @media (max-width: 640px) {
+        .fez-demo-header {
+          padding-top: 16px;
+        }
+        .fez-demo-brand {
+          flex-direction: column;
+          gap: 4px;
+        }
+      }
+      @media (max-width: 980px) {
+        .fez-demo-shell {
+          display: block;
+        }
+      }
+      .fez-demo-item {
+        margin-bottom: 40px;
+        scroll-margin-top: 72px;
+      }
+      .fez-demo-anchor {
+        display: block;
+        height: 0;
+        scroll-margin-top: 72px;
+      }
+      .fez-demo-title {
+        display: flex;
+        align-items: center;
+        gap: 15px;
+        font-size: 18px;
+        font-weight: 600;
+        margin: 0 0 25px 0;
+        &::before {
+          content: '';
+          flex: 1;
+          height: 1px;
+          background: #ddd;
+        }
+        &::after {
+          content: '';
+          flex: 1;
+          height: 1px;
+          background: #ddd;
+        }
+        .fez-demo-show-all, .fez-demo-open-single {
+          font-size: 14px;
+          font-weight: normal;
+          color: #666;
+          text-decoration: none;
+          cursor: pointer;
+          &:hover { text-decoration: underline; }
+        }
+      }
+      .fez-demo-cols {
+        display: flex;
+        gap: 40px;
+        @media (max-width: 768px) {
+          flex-direction: column;
+          gap: 20px;
+        }
+      }
+      .fez-demo-left, .fez-demo-right {
+        flex: 1;
+        min-width: 0;
+        overflow: visible;
+      }
+      .fez-demo-content {
+        min-height: 50px;
+        text-align: left;
+        h3, h4, h5 { margin: 16px 0 8px; }
+        h3:first-child, h4:first-child, h5:first-child { margin-top: 0; }
+      }
+      .fez-demo-info {
+        text-align: left;
+        background: #fff;
+        border: 1px solid #ddd;
+        border-radius: 6px;
+        padding: 20px;
+        line-height: 1.6;
+        ul { margin: 0; padding-left: 20px; }
+        code { background: #e8e8e8; padding: 2px 5px; border-radius: 3px; font-size: 13px; }
+      }
+      .fez-demo-buttons {
+        margin-top: 30px;
+        display: flex;
+        gap: 10px;
+      }
+      .fez-demo-undocumented {
+        margin-top: 40px;
+        padding-top: 20px;
+        border-top: 1px solid #ddd;
+        h3 { font-size: 16px; font-weight: 600; color: #6b7280; margin: 0 0 12px; }
+        .fez-demo-undocumented-list { display: flex; flex-wrap: wrap; gap: 8px; }
+      }
+      .fez-demo-btn {
+        padding: 8px 16px;
+        border: 1px solid #ccc;
+        background: #fff;
+        color: #333;
+        font: inherit;
+        line-height: 1.2;
+        border-radius: 4px;
+        cursor: pointer;
+        box-shadow: none;
+        &:hover { background: #f0f0f0; color: #333; }
+      }`;
+      }
+      HTML() {
+        return `{#if state.ready}
+        <header class="fez-demo-header {state.filtered ? 'is-single' : ''}">
+          <a class="fez-demo-brand" href="{state.allComponentsUrl}">
+            <span class="fez-demo-logo">Fez</span>
+            <span class="fez-demo-subtitle">Component demos</span>
+          </a>
+        </header>
+        <div class="fez-demo-shell {state.filtered ? 'is-single' : ''}">
+          <main class="fez-demo-main">
+            {#each state.components as name}
+              <div class="fez-demo-item" data-demo-name={name}>
+                <a class="fez-demo-anchor" id="fez-demo-{name}" name="fez-demo-{name}" aria-hidden="true"></a>
+                <h2 class="fez-demo-title">{name}{#if state.filtered} <a href="{state.showAllUrl}" class="fez-demo-show-all">show all</a>{:else} <a onclick="fez.openSingle('{name}')" class="fez-demo-open-single">open</a>{/if}</h2>
+                <div class="fez-demo-cols">
+                  <div class="fez-demo-left">
+                    <div class="fez-demo-content" data-name={name} fez-use="renderDemo"></div>
+                  </div>
+                  <div class="fez-demo-right">
+                    <div class="fez-demo-info" data-name={name} fez-use="renderInfo"></div>
+                    <div class="fez-demo-buttons">
+                      <button class="fez-demo-btn" onclick="fez.showHtml('{name}')">Demo HTML</button>
+                      <button class="fez-demo-btn" onclick="fez.showFez('{name}')">Fez Component</button>
+                      <button class="fez-demo-btn" onclick="fez.openCodePen('{name}')">CodePen</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            {/each}
+            {#if state.undocumented.length}
+              <div class="fez-demo-undocumented">
+                <h3>Undocumented</h3>
+                <div class="fez-demo-undocumented-list">
+                  {#each state.undocumented as name}
+                    <button class="fez-demo-btn" onclick="fez.showFez('{name}')">{name}</button>
+                  {/each}
+                </div>
+              </div>
+            {/if}
+          </main>
+        </div>
+      {:else}
+        <div style="text-align: center; color: #888;">Loading components...</div>
+      {/if}`;
+      }
     }
-    if (v && typeof v === "object") {
-      return Object.keys(v).length > 0;
-    }
-    return !!v;
-  };
-  util.toPairs = (c) => {
-    if (Array.isArray(c)) {
-      return c.map((v, i) => [v, i]);
-    }
-    if (c && typeof c === "object") {
-      return Object.entries(c);
-    }
-    return [];
-  };
-  Fez3.tag = (tag, opts = {}, html = "") => {
-    const json = encodeURIComponent(JSON.stringify(opts));
-    return `<${tag} data-props="${json}">${html}</${tag}>`;
-  };
-  util.typeof = (data) => {
-    if (data === null || data === void 0) {
-      return "u";
-    }
-    if (Array.isArray(data)) {
-      return "a";
-    }
-    const t = typeof data;
-    if (t === "function") {
-      return "f";
-    }
-    if (t === "string") {
-      return "s";
-    }
-    if (t === "number") {
-      return Number.isInteger(data) ? "i" : "n";
-    }
-    if (t === "object") {
-      return "o";
-    }
-    return t[0];
-  };
-};
+  );
+}
+
+// src/fez/addons/compiler.js
+fez_core_default.compile = compile;
+fez_core_default._.createTemplate = createTemplate;
+fez_core_default._.htmlTemplate = htmlTemplate;
+fez_core_default._.stripGeneratedNotice = stripGeneratedNotice;
+if (fez_core_default._.primary) {
+  loadCompilerDefaults(fez_core_default);
+}
 
 // src/fez/lib/url.js
 var MARK = Symbol.for("fez.url");
@@ -8932,185 +8655,6 @@ function attachUrl(Fez3) {
   }
   Fez3.url = url;
 }
-
-// src/fez/utils/css_mixin.js
-var CssMixins = {};
-var escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-var declRe = (key) => new RegExp(`(^|[\\s{;])(?::|@include\\s+)${escapeRe(key)}\\s*;`, "g");
-var blockRe = (key) => new RegExp(`(^|[\\s{;])(?::|@include\\s+)${escapeRe(key)}(?=\\s+\\{)`, "g");
-var css_mixin_default = (Fez3) => {
-  Fez3.css.mixin = (name, content) => {
-    if (content !== void 0) {
-      CssMixins[name] = { body: content, decl: declRe(name), block: blockRe(name) };
-      return;
-    }
-    for (const [key, mixin] of Object.entries(CssMixins)) {
-      if (!name.includes(key)) {
-        continue;
-      }
-      name = name.replace(mixin.decl, (_, lead) => `${lead}${mixin.body.replace(/;\s*$/, "")};`);
-      name = name.replace(mixin.block, (_, lead) => `${lead}${mixin.body}`);
-    }
-    return name;
-  };
-  Fez3.css.mixin("mobile", "@media (max-width: 767px)");
-  Fez3.css.mixin("tablet", "@media (min-width: 768px) and (max-width: 1023px)");
-  Fez3.css.mixin("desktop", "@media (min-width:  1200px)");
-  Fez3.css.mixin("dark", "&:where(.dark, .dark *)");
-};
-
-// src/fez/root.js
-var Fez2 = (name, klass) => {
-  if (typeof name === "number") {
-    const fez = Fez2._.instances.get(name);
-    if (fez) {
-      return fez;
-    }
-    Fez2.onError(
-      "lookup",
-      `Instance with UID "${name}" not found. Component may have been destroyed or never created.`,
-      { uid: name }
-    );
-    return;
-  }
-  if (!name) {
-    Fez2.onError(
-      "lookup",
-      "Fez() called without arguments. Expected component name, UID, or DOM node."
-    );
-    return;
-  }
-  if (klass) {
-    const source = typeof klass === "function" ? klass.toString() : "";
-    const isPureFn = typeof klass === "function" && !/^\s*class/.test(source) && (!klass.prototype || !/\b(this|new)\b/.test(source));
-    if (isPureFn) {
-      const list = Array.from(document.querySelectorAll(`.fez.${name}-fez`)).map((n2) => n2.fez).filter(Boolean);
-      list.forEach((fez) => klass(fez));
-      return list;
-    }
-    if (typeof klass !== "function") {
-      return Fez2.find(klass, name);
-    }
-    return connect(name, klass);
-  }
-  const node = name.nodeName ? name.closest(".fez") : document.querySelector(name.includes("#") ? name : `.fez.${name}-fez`);
-  if (!node) {
-    Fez2.onError(
-      "lookup",
-      `Component "${name}" not found in DOM. Ensure the component is defined and rendered.`,
-      { componentName: name }
-    );
-    return;
-  }
-  if (!node.fez) {
-    Fez2.onError(
-      "lookup",
-      `DOM node "${name}" exists but has no Fez instance attached. Component may not be initialized yet.`,
-      { node, tagName: name }
-    );
-    return;
-  }
-  return node.fez;
-};
-Fez2.WINDOW_EVENTS = WINDOW_EVENTS;
-Fez2.version = version;
-Fez2.index = lib_default;
-Fez2.find = (onode, name) => {
-  let node = typeof onode === "string" ? document.body.querySelector(onode) : onode;
-  if (node?.root && node.UID) {
-    node = node.root;
-  } else if (node?.jquery || Array.isArray(node)) {
-    node = node[0];
-  }
-  if (!node?.closest) {
-    return;
-  }
-  const selector = name ? `.fez.${name}-fez` : ".fez";
-  const closestNode = node.closest(selector);
-  if (closestNode?.fez) {
-    return closestNode.fez;
-  }
-  Fez2.onError("find", `Node connector not found. Selector: "${selector}", node: ${onode}`, {
-    original: onode,
-    resolved: node,
-    selector
-  });
-};
-Fez2.css = (text) => {
-  const name = cssHash(text);
-  injectCss(flattenCss(`.${name} { ${text} }`));
-  return name;
-};
-Fez2.css.extract = extractCss;
-Fez2.css.scoped = typeof CSSScopeRule !== "undefined" && !/Version\/26\.[0-3]\b|OS 26_[0-3]\b/.test(globalThis.navigator?.userAgent || "");
-Fez2.css.global = (cssClass, opts = {}) => {
-  if (typeof cssClass === "function") {
-    cssClass = cssClass();
-  }
-  let text = cssClass;
-  if (opts.wrap) {
-    text = `:fez { ${text} }`;
-  }
-  text = Fez2.css.mixin(text);
-  if (opts.name) {
-    text = text.replace(/:fez\b/g, `.fez.${opts.name}-fez`);
-  }
-  return injectCss(flattenCss(text, { scope: Fez2.css.scoped ? opts.name : null }));
-};
-attachMorph(Fez2);
-Fez2.subscribe = subscribe;
-Fez2.publish = publish;
-Fez2.localStorage = localstorage_default;
-Fez2.transitions = transitions;
-Fez2.onError = (kind, message, context) => {
-  let componentName = context?.componentName || context?.name;
-  if (!componentName && typeof message === "string") {
-    const match = message.match(/<([^>]+)>/);
-    if (match) {
-      componentName = match[1];
-    }
-  }
-  const prefix = componentName ? ` [${componentName}]` : "";
-  const errorMsg = typeof message === "string" ? message : message?.message || String(message);
-  const fullMessage = `Fez ${kind}:${prefix} ${errorMsg}`;
-  if (context && Fez2.LOG) {
-    console.error(fullMessage, context);
-  } else {
-    console.error(fullMessage);
-  }
-  const error = message instanceof Error ? message : context?.error;
-  if (error instanceof Error && error.stack) {
-    console.error(error.stack);
-  }
-  return fullMessage;
-};
-utility_default(Fez2);
-attachDollar(Fez2);
-attachUrl(Fez2);
-css_mixin_default(Fez2);
-Fez2.compile = compile;
-Fez2.state = global_state_default;
-Fez2.dev = { dump: dump_default, highlightAll: highlight_all_default };
-Fez2.util.animateSize = animateSize;
-Fez2._.stripGeneratedNotice = stripGeneratedNotice;
-Fez2._.fezAwait = awaitHelper;
-Fez2._.createTemplate = createTemplate;
-Fez2._.instanceCount = 0;
-Fez2._.instances = /* @__PURE__ */ new Map();
-Fez2._.consoleError = (text, show) => {
-  text = `Fez: ${text}`;
-  console.error(text);
-  if (show) {
-    return `<span style="border: 1px solid red; font-size: 14px; padding: 3px 7px; background: #fee; border-radius: 4px;">${text}</span>`;
-  }
-};
-Fez2._.consoleLog = (text) => {
-  if (Fez2.LOG) {
-    console.log(`Fez: ${String(text).substring(0, 180)}`);
-  }
-};
-Fez2.util.onReady(() => Fez2._.consoleLog("Fez.LOG === true, logging enabled."));
-var root_default = Fez2;
 
 // src/fez/pjax/onclick.js
 function createOnClick(Pjax) {
@@ -10008,58 +9552,719 @@ function bootPjax() {
   }
 }
 
-// src/fez.js
-var hasDOM = typeof window !== "undefined" && typeof document !== "undefined";
-var fezPrimary = hasDOM && !window.Fez;
-if (fezPrimary) {
-  window.FezBase = FezBase;
-  window.Fez = root_default;
-  root_default._.nonce = document.currentScript?.nonce || void 0;
-  Promise.resolve().then(() => init_defaults());
+// src/fez/addons/pjax.js
+attachUrl(fez_core_default);
+if (fez_core_default._.primary) {
   bootPjax();
 }
-var observer = !hasDOM ? null : new MutationObserver((mutations) => {
-  for (const { addedNodes, removedNodes } of mutations) {
-    addedNodes.forEach((node) => {
-      if (node.nodeType !== 1) {
-        return;
+
+// src/fez/lib/dollar.js
+var HTML = /^\s*</;
+var isStr = (v) => typeof v === "string";
+var isFn = (v) => typeof v === "function";
+var arr = (v) => Array.prototype.slice.call(v);
+var uniq = (a) => [...new Set(a)];
+var hash = (str) => {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = h + ((h << 1) + (h << 4) + (h << 7) + (h << 8) + (h << 24)) >>> 0;
+  }
+  return h.toString(36);
+};
+var onReady = (fn) => document.readyState !== "loading" ? fn() : document.addEventListener("DOMContentLoaded", fn);
+var DISPLAY = {};
+var reveal = (el) => {
+  el.style.display = "";
+  if (getComputedStyle(el).display === "none") {
+    const tag = el.tagName.toLowerCase();
+    if (!DISPLAY[tag]) {
+      const probe = document.createElement(tag);
+      document.body.appendChild(probe);
+      const d = getComputedStyle(probe).display;
+      probe.remove();
+      DISPLAY[tag] = d === "none" ? "block" : d;
+    }
+    el.style.display = DISPLAY[tag];
+  }
+};
+var ONS = Symbol("fez.$.on");
+var evkey = (tok) => {
+  const i = tok.indexOf(".");
+  return i < 0 ? [tok, ""] : [tok.slice(0, i), tok.slice(i + 1)];
+};
+var Dollar = class extends Array {
+};
+var frag = (c) => {
+  if (c instanceof Dollar) {
+    return [...c];
+  }
+  if (c.nodeType) {
+    return [c];
+  }
+  if (isStr(c)) {
+    if (!HTML.test(c)) {
+      return [document.createTextNode(c)];
+    }
+    const t = document.createElement("template");
+    t.innerHTML = c.trim();
+    return arr(t.content.childNodes);
+  }
+  return arr(c);
+};
+var nodes = (sel, ctx) => {
+  if (!sel) {
+    return [];
+  }
+  if (sel instanceof Dollar) {
+    return [...sel];
+  }
+  if (isFn(sel)) {
+    onReady(sel);
+    return [];
+  }
+  if (sel.nodeType || sel === window) {
+    return [sel];
+  }
+  if (isStr(sel)) {
+    return HTML.test(sel) ? frag(sel) : arr((ctx ? $(ctx)[0] : document).querySelectorAll(sel));
+  }
+  return typeof sel.length === "number" ? arr(sel) : [sel];
+};
+var $ = (sel, ctx) => Dollar.from(nodes(sel, ctx));
+var collect = (set2, fn) => $(uniq([].concat(...[...set2].map(fn)).filter(Boolean)));
+var narrow = (set2, sel) => sel ? set2.filter(sel) : set2;
+var insert = (place) => function(c) {
+  return this.each(function(i) {
+    const list = frag(c).map((n2) => i ? n2.cloneNode(true) : n2);
+    this[place](...list);
+  });
+};
+Object.assign(Dollar.prototype, {
+  each(fn) {
+    [...this].forEach((e, i) => fn.call(e, i, e));
+    return this;
+  },
+  map(fn) {
+    return $([...this].map((e, i) => fn.call(e, i, e)));
+  },
+  filter(f) {
+    return $([...this].filter((e, i) => isStr(f) ? e.matches(f) : f.call(e, i, e)));
+  },
+  get(i) {
+    return i === void 0 ? [...this] : this[i < 0 ? this.length + i : i];
+  },
+  eq(i) {
+    return $(this.get(i));
+  },
+  first() {
+    return this.eq(0);
+  },
+  last() {
+    return this.eq(-1);
+  },
+  add(sel) {
+    return $(uniq([...this, ...nodes(sel)]));
+  },
+  not(sel) {
+    return $([...this].filter((e) => isFn(sel) ? !sel(e) : !e.matches(sel)));
+  },
+  is(sel) {
+    return [...this].some((e) => isFn(sel) ? sel(e) : e.matches(sel));
+  },
+  addClass(c) {
+    return this.each(function() {
+      this.classList.add(...c.split(/\s+/).filter(Boolean));
+    });
+  },
+  removeClass(c) {
+    return this.each(function() {
+      this.classList.remove(...c.split(/\s+/).filter(Boolean));
+    });
+  },
+  toggleClass(c, force) {
+    return this.each(function() {
+      c.split(/\s+/).filter(Boolean).forEach((n2) => this.classList.toggle(n2, force));
+    });
+  },
+  hasClass(c) {
+    return [...this].some((e) => e.classList.contains(c));
+  },
+  attr(n2, v) {
+    if (v === void 0 && isStr(n2)) {
+      return this[0]?.getAttribute(n2);
+    }
+    return this.each(function() {
+      if (typeof n2 === "object") {
+        Object.entries(n2).forEach(([k, x]) => this.setAttribute(k, x));
+      } else {
+        this.setAttribute(n2, v);
       }
-      if (node.matches?.("template[fez], xmp[fez], script[fez]")) {
-        root_default.compile(node);
-        node.remove();
+    });
+  },
+  removeAttr(n2) {
+    return this.each(function() {
+      this.removeAttribute(n2);
+    });
+  },
+  prop(n2, v) {
+    return v === void 0 ? this[0]?.[n2] : this.each(function() {
+      this[n2] = v;
+    });
+  },
+  data(n2, v) {
+    return v === void 0 ? this[0]?.dataset[n2] : this.each(function() {
+      this.dataset[n2] = v;
+    });
+  },
+  css(n2, v) {
+    if (typeof n2 === "object") {
+      return this.each(function() {
+        Object.assign(this.style, n2);
+      });
+    }
+    if (v === void 0) {
+      return this[0] && getComputedStyle(this[0])[n2];
+    }
+    return this.each(function() {
+      this.style[n2] = v;
+    });
+  },
+  val(v) {
+    return v === void 0 ? this[0]?.value : this.each(function() {
+      this.value = v;
+    });
+  },
+  html(v) {
+    return v === void 0 ? this[0]?.innerHTML : this.each(function() {
+      this.innerHTML = v;
+    });
+  },
+  text(v) {
+    return v === void 0 ? this[0]?.textContent : this.each(function() {
+      this.textContent = v;
+    });
+  },
+  serialize() {
+    return new URLSearchParams(new FormData(this[0])).toString();
+  },
+  width() {
+    return this[0] ? this[0].getBoundingClientRect().width : 0;
+  },
+  height() {
+    return this[0] ? this[0].getBoundingClientRect().height : 0;
+  },
+  offset() {
+    const r = this[0].getBoundingClientRect();
+    return { top: r.top + window.scrollY, left: r.left + window.scrollX };
+  },
+  scrollTop(v) {
+    return v === void 0 ? this[0]?.scrollTop : this.each(function() {
+      this.scrollTop = v;
+    });
+  },
+  show() {
+    return this.each(function() {
+      reveal(this);
+    });
+  },
+  hide() {
+    return this.each(function() {
+      this.style.display = "none";
+    });
+  },
+  toggle(force) {
+    return this.each(function() {
+      const show = force === void 0 ? getComputedStyle(this).display === "none" : force;
+      if (show) {
+        reveal(this);
+      } else {
+        this.style.display = "none";
       }
-      node.querySelectorAll?.("template[fez], xmp[fez], script[fez]").forEach((tpl) => {
-        root_default.compile(tpl);
-        tpl.remove();
+    });
+  },
+  append: insert("append"),
+  prepend: insert("prepend"),
+  before: insert("before"),
+  after: insert("after"),
+  replaceWith: insert("replaceWith"),
+  appendTo(t) {
+    $(t).append(this);
+    return this;
+  },
+  prependTo(t) {
+    $(t).prepend(this);
+    return this;
+  },
+  clone() {
+    return $([...this].map((e) => e.cloneNode(true)));
+  },
+  empty() {
+    return this.each(function() {
+      this.replaceChildren();
+    });
+  },
+  remove() {
+    return this.each(function() {
+      this.remove();
+    });
+  },
+  find(sel) {
+    return collect(this, (e) => arr(e.querySelectorAll(sel)));
+  },
+  children(sel) {
+    return narrow(
+      collect(this, (e) => arr(e.children)),
+      sel
+    );
+  },
+  closest(sel) {
+    return collect(this, (e) => e.closest(sel));
+  },
+  parent(sel) {
+    return narrow(
+      collect(this, (e) => e.parentElement),
+      sel
+    );
+  },
+  parents(sel) {
+    const ups = (e) => {
+      const out = [];
+      for (let p = e.parentElement; p; p = p.parentElement) {
+        out.push(p);
+      }
+      return out;
+    };
+    return narrow(collect(this, ups), sel);
+  },
+  next(sel) {
+    return narrow(
+      collect(this, (e) => e.nextElementSibling),
+      sel
+    );
+  },
+  prev(sel) {
+    return narrow(
+      collect(this, (e) => e.previousElementSibling),
+      sel
+    );
+  },
+  siblings(sel) {
+    return narrow(
+      collect(this, (e) => arr(e.parentNode.children).filter((c) => c !== e)),
+      sel
+    );
+  },
+  on(type, sel, fn) {
+    const dele = isStr(sel);
+    const cb = dele ? fn : sel;
+    const h = dele ? function(ev) {
+      const t = ev.target.closest?.(sel);
+      if (t && this.contains(t)) {
+        cb.call(t, ev);
+      }
+    } : cb;
+    if (dele) {
+      cb.__fezDelegate = h;
+    }
+    return this.each(function() {
+      const reg = this[ONS] ||= [];
+      type.split(/\s+/).forEach((tok) => {
+        const [ev, ns] = evkey(tok);
+        const key = ns || hash((dele ? sel + "\0" : "") + String(cb));
+        const i = reg.findIndex((e) => e.ev === ev && e.key === key);
+        if (i >= 0) {
+          this.removeEventListener(ev, reg[i].h);
+          reg.splice(i, 1);
+        }
+        reg.push({ ev, key, h });
+        this.addEventListener(ev, h);
       });
     });
-    removedNodes.forEach((node) => {
-      if (node.nodeType !== 1) {
-        return;
-      }
-      const cleanup = (el) => {
-        if (el.fez && !el.fez._destroyed) {
-          queueMicrotask(() => {
-            if (!el.isConnected && el.fez && !el.fez._destroyed) {
-              el.fez.fezOnDestroy();
-            }
-          });
+  },
+  off(type, fn) {
+    const target = fn && (fn.__fezDelegate || fn);
+    return this.each(function() {
+      const reg = this[ONS] || [];
+      type.split(/\s+/).forEach((tok) => {
+        const [ev, ns] = evkey(tok);
+        if (target && ev) {
+          this.removeEventListener(ev, target);
         }
-      };
-      cleanup(node);
-      node.querySelectorAll?.(".fez")?.forEach(cleanup);
+        for (let i = reg.length - 1; i >= 0; i--) {
+          const e = reg[i];
+          if ((!ev || e.ev === ev) && (!ns || e.key === ns) && (!target || e.h === target)) {
+            this.removeEventListener(e.ev, e.h);
+            reg.splice(i, 1);
+          }
+        }
+      });
     });
+  },
+  one(type, sel, fn) {
+    const dele = isStr(sel);
+    const cb = dele ? fn : sel;
+    return this.each(function() {
+      const node = this;
+      const h = function(ev) {
+        const t = dele ? ev.target.closest?.(sel) : node;
+        if (dele && !(t && node.contains(t))) {
+          return;
+        }
+        type.split(/\s+/).forEach((tok) => node.removeEventListener(evkey(tok)[0], h));
+        cb.call(t, ev);
+      };
+      type.split(/\s+/).forEach((tok) => node.addEventListener(evkey(tok)[0], h));
+    });
+  },
+  trigger(type, detail) {
+    return this.each(function() {
+      this.dispatchEvent(new CustomEvent(type, { bubbles: true, cancelable: true, detail }));
+    });
+  },
+  ready(fn) {
+    onReady(fn);
+    return this;
   }
 });
-if (fezPrimary) {
-  observer.observe(document.documentElement, {
-    childList: true,
-    subtree: true
+"click focus blur submit change input keydown keyup".split(" ").forEach((ev) => {
+  Dollar.prototype[ev] = function(fn) {
+    if (fn !== void 0) {
+      return this.on(ev, fn);
+    }
+    return this.each(function() {
+      if (isFn(this[ev])) {
+        this[ev]();
+      } else {
+        $(this).trigger(ev);
+      }
+    });
+  };
+});
+$.fn = Dollar.prototype;
+$.ready = onReady;
+function attachDollar(Fez3) {
+  const chain = (req, success) => {
+    req.done = (f) => (req.then((res) => res.ok && f(res.data, res)), req);
+    req.fail = (f) => (req.then((res) => !res.ok && f(res)), req);
+    req.always = (f) => (req.then(f), req);
+    return success ? req.done(success) : req;
+  };
+  $.ajax = (o) => {
+    const { type, success, error, complete, contentType, ...rest } = o;
+    const json = rest.json || contentType === "json" || contentType === "application/json";
+    const req = chain(Fez3.req({ ...rest, method: type || rest.method, json }), success);
+    if (error) {
+      req.fail(error);
+    }
+    if (complete) {
+      req.always(complete);
+    }
+    return req;
+  };
+  const shorthand = (method) => (url, data, success) => {
+    if (isFn(data)) {
+      success = data;
+      data = void 0;
+    }
+    return chain(Fez3.req({ method, url, data }), success);
+  };
+  $.get = shorthand("GET");
+  $.post = shorthand("POST");
+  $.param = Fez3.req.param;
+  Fez3.$ = $;
+}
+
+// src/fez/addons/dollar.js
+attachDollar(fez_core_default);
+Object.defineProperty(FezBase.prototype, "$root", {
+  configurable: true,
+  get() {
+    return fez_core_default.$(this.root);
+  }
+});
+
+// src/fez/utils/dump.js
+var log_pretty_print = (html) => {
+  const parts = html.split(/(<\/?[^>]+>)/g).map((p) => p.trim()).filter((p) => p);
+  let indent = 0;
+  const lines = [];
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i];
+    const nextPart = parts[i + 1];
+    const nextNextPart = parts[i + 2];
+    if (part.startsWith("<")) {
+      if (!part.startsWith("</") && !part.endsWith("/>") && nextPart && !nextPart.startsWith("<") && nextNextPart && nextNextPart.startsWith("</")) {
+        const actualIndent = Math.max(0, indent);
+        lines.push("  ".repeat(actualIndent) + part + nextPart + nextNextPart);
+        i += 2;
+      } else if (part.startsWith("</")) {
+        indent--;
+        const actualIndent = Math.max(0, indent);
+        lines.push("  ".repeat(actualIndent) + part);
+      } else if (part.endsWith("/>") || part.includes(" />")) {
+        const actualIndent = Math.max(0, indent);
+        lines.push("  ".repeat(actualIndent) + part);
+      } else {
+        const actualIndent = Math.max(0, indent);
+        lines.push("  ".repeat(actualIndent) + part);
+        indent++;
+      }
+    } else if (part) {
+      const actualIndent = Math.max(0, indent);
+      lines.push("  ".repeat(actualIndent) + part);
+    }
+  }
+  return lines.join("\n");
+};
+var LOG = (() => {
+  const logs = [];
+  const logTypes = [];
+  let currentIndex = 0;
+  let renderContent = null;
+  const onKeydown = (e) => {
+    if (e.key === "Escape") {
+      const dialog = document.getElementById("dump-dialog");
+      const button = document.getElementById("log-reopen-button");
+      if (dialog) {
+        e.preventDefault();
+        dialog.remove();
+        createLogButton();
+      } else if (button) {
+        e.preventDefault();
+        button.remove();
+        showLogDialog();
+      }
+    } else if (e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === "ArrowUp" || e.key === "ArrowDown") {
+      const dialog = document.getElementById("dump-dialog");
+      if (dialog && logs.length > 0) {
+        e.preventDefault();
+        if (e.key === "ArrowLeft" && currentIndex > 0) {
+          currentIndex--;
+          localStorage.setItem("_LOG_INDEX", currentIndex);
+          renderContent();
+        } else if (e.key === "ArrowRight" && currentIndex < logs.length - 1) {
+          currentIndex++;
+          localStorage.setItem("_LOG_INDEX", currentIndex);
+          renderContent();
+        } else if (e.key === "ArrowUp" && currentIndex > 0) {
+          currentIndex = Math.max(0, currentIndex - 5);
+          localStorage.setItem("_LOG_INDEX", currentIndex);
+          renderContent();
+        } else if (e.key === "ArrowDown" && currentIndex < logs.length - 1) {
+          currentIndex = Math.min(logs.length - 1, currentIndex + 5);
+          localStorage.setItem("_LOG_INDEX", currentIndex);
+          renderContent();
+        }
+      }
+    }
+  };
+  if (typeof document !== "undefined") {
+    document.addEventListener("keydown", onKeydown);
+  }
+  const createLogButton = () => {
+    let btn = document.getElementById("log-reopen-button");
+    if (!btn) {
+      btn = document.body.appendChild(document.createElement("button"));
+      btn.id = "log-reopen-button";
+      btn.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:middle;margin-right:4px"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg>LOG';
+      btn.style.cssText = "position:fixed; top: 10px; right: 10px;padding:10px 20px;background:#ff3333;color:#fff;border:none;cursor:pointer;font:14px/1.4 monospace;z-index:2147483647;border-radius:8px;display:flex;align-items:center;opacity:1;visibility:visible;box-shadow:0 4px 12px rgba(255,51,51,0.3)";
+      btn.onclick = () => {
+        btn.remove();
+        showLogDialog();
+      };
+    }
+  };
+  const showLogDialog = () => {
+    const existingBtn = document.getElementById("log-reopen-button");
+    if (existingBtn) {
+      existingBtn.remove();
+    }
+    let d = document.getElementById("dump-dialog");
+    if (!d) {
+      d = document.body.appendChild(document.createElement("div"));
+      d.id = "dump-dialog";
+      d.style.cssText = "position:fixed; top:20px; left:20px; right:20px; max-height:calc(100vh - 40px);background:#fff; border:1px solid #333; box-shadow:0 0 10px rgba(0,0,0,0.5);padding:20px; overflow:auto; z-index:2147483646; font:13px/1.4 monospace;white-space:pre; display:block; opacity:1; visibility:visible";
+    }
+    const savedIndex = parseInt(localStorage.getItem("_LOG_INDEX"));
+    if (!isNaN(savedIndex) && savedIndex >= 0 && savedIndex < logs.length) {
+      currentIndex = savedIndex;
+    } else {
+      currentIndex = logs.length - 1;
+    }
+    renderContent = () => {
+      const buttons = logs.map((_, i) => {
+        let bgColor = "#f0f0f0";
+        if (i !== currentIndex) {
+          if (logTypes[i] === "object") {
+            bgColor = "#d6e3ef";
+          } else if (logTypes[i] === "array") {
+            bgColor = "#d8d5ef";
+          }
+        }
+        return `<button style="font-size: 14px; font-weight: 400; padding:2px 6px; margin: 0 2px 2px 0;cursor:pointer;background:${i === currentIndex ? "#333" : bgColor};color:${i === currentIndex ? "#fff" : "#000"}" data-index="${i}">${i + 1}</button>`;
+      }).join("");
+      d.innerHTML = '<div style="display:flex;flex-direction:column;height:100%"><div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:10px"><div style="display:flex;flex-wrap:wrap;gap:4px;flex:1;margin-right:10px">' + buttons + '</div><div style="display:flex;gap:4px;flex-shrink:0"><button data-action="clear" style="padding:4px 8px;cursor:pointer">clear all</button><button data-action="close" style="padding:4px 8px;cursor:pointer">&times;</button></div></div><xmp style="font-family:monospace;flex:1;overflow:auto;margin:0;padding:0;color:#000;background:#fff;font-size:14px;line-height:22px">' + logs[currentIndex] + "</xmp></div>";
+      d.querySelector('button[data-action="close"]').onclick = () => {
+        d.remove();
+        createLogButton();
+      };
+      d.querySelector('button[data-action="clear"]').onclick = () => {
+        logs.length = 0;
+        logTypes.length = 0;
+        currentIndex = 0;
+        localStorage.removeItem("_LOG_INDEX");
+        d.remove();
+        const btn = document.getElementById("log-reopen-button");
+        if (btn) {
+          btn.remove();
+        }
+      };
+      d.querySelectorAll("button[data-index]").forEach((btn) => {
+        btn.onclick = () => {
+          currentIndex = parseInt(btn.dataset.index);
+          localStorage.setItem("_LOG_INDEX", currentIndex);
+          renderContent();
+        };
+      });
+    };
+    renderContent();
+  };
+  return (o) => {
+    if (!document.body) {
+      window.requestAnimationFrame(() => LOG(o));
+      return;
+    }
+    let originalType = typeof o;
+    if (o instanceof Node) {
+      if (o.nodeType === Node.TEXT_NODE) {
+        o = o.textContent || String(o);
+      } else {
+        o = log_pretty_print(o.outerHTML);
+      }
+    }
+    if (o === void 0) {
+      o = "undefined";
+    }
+    if (o === null) {
+      o = "null";
+    }
+    if (Array.isArray(o)) {
+      originalType = "array";
+    } else if (typeof o === "object" && o !== null) {
+      originalType = "object";
+    }
+    if (typeof o !== "string") {
+      o = JSON.stringify(
+        o,
+        (key, value) => {
+          if (typeof value === "function") {
+            return String(value);
+          }
+          return value;
+        },
+        2
+      ).replaceAll("<", "&lt;");
+    }
+    o = o.trim();
+    logs.push(o + `
+
+type: ${originalType}`);
+    logTypes.push(originalType);
+    currentIndex = logs.length - 1;
+    localStorage.setItem("_LOG_INDEX", currentIndex);
+    if (document.getElementById("dump-dialog")) {
+      if (renderContent) {
+        renderContent();
+      }
+    } else {
+      showLogDialog();
+    }
+  };
+})();
+if (typeof window !== "undefined" && !window.LOG) {
+  window.LOG = LOG;
+}
+var dump_default = LOG;
+
+// src/fez/utils/highlight_all.js
+var highlightAll = () => {
+  const port = parseInt(window.location.port) || 80;
+  if (!(Fez.DEV === true || port > 2999 && Fez.DEV !== false)) {
+    return;
+  }
+  const existingHighlights = document.querySelectorAll(".fez-highlight-overlay");
+  if (existingHighlights.length > 0) {
+    existingHighlights.forEach((el) => el.remove());
+    return;
+  }
+  const allElements = document.querySelectorAll(".fez");
+  allElements.forEach((el) => {
+    let componentName = null;
+    if (el.classList.contains("fez") && el.fez && el.fez.fezName) {
+      componentName = el.fez.fezName;
+    }
+    if (componentName) {
+      const overlay = document.createElement("div");
+      overlay.className = "fez-highlight-overlay";
+      const rect = el.getBoundingClientRect();
+      const scrollTop = window.pageYOffset || document.documentElement.scrollTop;
+      const scrollLeft = window.pageXOffset || document.documentElement.scrollLeft;
+      overlay.style.cssText = `
+        position: absolute;
+        top: ${rect.top + scrollTop}px;
+        left: ${rect.left + scrollLeft}px;
+        width: ${rect.width}px;
+        height: ${rect.height}px;
+        border: 1px solid red;
+        pointer-events: none;
+        z-index: 9999;
+      `;
+      const label = document.createElement("div");
+      label.textContent = componentName;
+      label.style.cssText = `
+        position: absolute;
+        top: -20px;
+        left: 0;
+        background: red;
+        color: white;
+        padding: 4px 6px 2px 6px;
+        font-size: 14px;
+        font-family: monospace;
+        line-height: 1;
+        white-space: nowrap;
+        cursor: pointer;
+        pointer-events: auto;
+        text-transform: uppercase;
+      `;
+      label.addEventListener("click", (e) => {
+        e.stopPropagation();
+        Fez.dev.dump(el);
+      });
+      overlay.appendChild(label);
+      document.body.appendChild(overlay);
+    }
+  });
+};
+if (typeof document !== "undefined") {
+  document.addEventListener("keydown", (event) => {
+    if ((event.ctrlKey || event.metaKey) && event.key === "e") {
+      if (!event.target?.closest?.("form")) {
+        event.preventDefault();
+        highlightAll();
+      }
+    }
   });
 }
-var fez_default = root_default;
+var highlight_all_default = highlightAll;
+
+// src/fez/addons/dev.js
+fez_core_default.dev = { dump: dump_default, highlightAll: highlight_all_default };
+
+// src/fez.js
+var fez_default = fez_core_default;
 export {
-  root_default as Fez,
+  fez_core_default as Fez,
   FezBase,
   fez_default as default
 };

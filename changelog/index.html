@@ -36,6 +36,38 @@
   <div class="changelog-list">
 
       <article class="changelog-row">
+        <time class="changelog-date" datetime="2026-12-17">2026-12-17</time>
+        <div class="changelog-body">
+          <h2><a href="changelog/2026-12-17-lean-core-and-tasks.html">A lean core runtime and this.task()</a></h2>
+          <p>Bundled apps can load the core runtime and only the addons they use, and components get async tasks that abort when their dependencies change.</p>
+
+          <div class="changelog-code"><pre><code class="language-js">import '@dinoreic/fez/core' // about 25 KB gzipped, the full build is about 57 KB
+import '@dinoreic/fez/pjax' // only if the app uses it
+import './components/user-card.fez'
+</code></pre>
+<p>When every component is precompiled by the bundler plugin, the runtime template compiler is dead weight.
+<code>@dinoreic/fez/core</code> is the runtime without it.
+The compiler, pjax with <code>Fez.url</code>, <code>Fez.$</code> and the dev tools are addons: <code>@dinoreic/fez/compiler</code>, <code>@dinoreic/fez/pjax</code>, <code>@dinoreic/fez/dollar</code> and <code>@dinoreic/fez/dev</code>.
+<code>@dinoreic/fez</code> is still the core with every addon, so nothing changes for apps that use it.
+The CSP build (<code>@dinoreic/fez/csp</code>) drops the compiler too, since it could never run there: about 99 KB minified instead of 163 KB.</p>
+<pre><code class="language-js">init() {
+  this.task('user', ([id], { signal }) =&gt; fetch(`/api/users/${id}`, { signal }).then(r =&gt; r.json()), () =&gt; [this.props.id])
+}
+// {#await state.user}&lt;p&gt;Loading&lt;/p&gt;{:then user}&lt;b&gt;{user.name}&lt;/b&gt;{/await}
+</code></pre>
+<p><code>this.task(key, fn, deps)</code> puts the promise in <code>this.state[key]</code> for <code>{#await}</code>.
+It runs again when <code>deps()</code> changes, and its reads are tracked like template reads.
+A rerun aborts the previous request through its <code>AbortSignal</code>, destroy aborts the current one, and a superseded result never lands.
+Without a key, <code>this.task(fn, deps)</code> leaves state to <code>fn</code>, which checks <code>signal.aborted</code> after each <code>await</code>: the latest run wins and a reload keeps the current DOM, the shape for data a component edits after loading.</p>
+<p>Breaking changes:</p>
+<ul>
+<li>In the CSP build, runtime compiling reports <code>needs the runtime compiler</code> instead of the CSP error, and <code>&lt;fez-inline&gt;</code> is not registered.</li>
+<li><code>this.$root</code> is a getter added by the dollar addon; assigning it throws.</li>
+</ul></div>
+        </div>
+      </article>
+
+      <article class="changelog-row">
         <time class="changelog-date" datetime="2026-11-17">2026-11-17</time>
         <div class="changelog-body">
           <h2><a href="changelog/2026-11-17-a-smaller-fez-root.html">A smaller Fez root: Fez.url, Fez.util, Fez.css and Fez.req</a></h2>

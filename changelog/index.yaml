@@ -1,3 +1,22 @@
+- title: A lean core runtime and this.task()
+  description: "Bundled apps can load the core runtime and only the addons they use, and components get async tasks that abort when their dependencies change."
+  date: 2026-12-17
+  slug: lean-core-and-tasks
+  author: Dino Reic
+  authors:
+    - name: Dino Reic
+      url: https://github.com/dux
+  tags:
+    - bundler
+    - async
+    - api
+  format: md
+  collection: changelog
+  layout: default
+  url: /changelog/2026-12-17-lean-core-and-tasks.html
+  href: /changelog/2026-12-17-lean-core-and-tasks.html
+  base: ../
+  source_path: "[changelog]/2026-12-17-lean-core-and-tasks.md"
 - title: "A smaller Fez root: Fez.url, Fez.util, Fez.css and Fez.req"
   description: "URL state became one parse-and-build helper, utilities and CSS helpers moved into namespaces, Fez.request became Fez.req and Fez.fetch is gone."
   date: 2026-11-17
