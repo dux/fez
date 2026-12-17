@@ -3,38 +3,126 @@
 ## Summary
 
 Today every render builds the whole template as an HTML string, parses it with `innerHTML` into a detached node and morphs the live DOM to it (`fezRenderPass` in `./src/fez/instance.js`, `Fez.nodeMorph` in `./src/fez/lib/morph.js` and `./src/fez/lib/fez-morph.js`).
-The cost of a render grows with the template size, not with what changed.
+The DOM work of a render (parse, diff, post-process) grows with the template size, not with what changed.
 A 1000-row list with one changed cell pays for 1000 rows of string building, parsing and diffing.
 
-Lit avoids this: a template's static HTML is parsed once into a `<template>`, each instance clones it, and a render only commits the dynamic values ("parts") that changed.
+Lit avoids the DOM part of that cost: a template's static HTML is parsed once into a `<template>`, each instance clones it, and a render only commits the dynamic values ("parts") that changed.
 
-This plan gives precompiled templates (bundler plugin, `./src/fez/lib/template-precompile.js`) the same model.
-The plugin already knows the full template structure at build time, so it can emit static HTML plus a list of holes instead of one template literal.
+This plan explores the same model for precompiled templates (bundler plugin, `./src/fez/lib/template-precompile.js`).
+The plugin knows the template structure at build time, so it could emit static HTML plus a list of holes instead of one template literal.
 The morph stays for everything that is HTML from outside: pjax swaps, `Fez.nodeMorph`, slot content, `{@html}` and runtime-compiled templates.
+
+Holes remove parsing and most diffing, not expression evaluation: every render still evaluates every template expression through the reactive store, because read tracking works per top-level state key.
+Render cost proportional to what changed would also need row-level dirty tracking, which is out of scope here (see "Deferred questions").
+
+The plan was reviewed by gpt-6.3-astra against this repo; its findings are folded in (mainly: measure the cheap fixes first, a prototype that evaluates like production, and a measurement harness that sees every render).
 
 ## Goals
 
-* Render cost proportional to the number of changed values for precompiled components.
-* Same DOM output and the same observable behavior as the morph path for every template feature Fez supports.
+* Cut the DOM work of a render of a precompiled component (parse, diff, post-process) to the values that changed.
+* Same DOM output and the same observable behavior as the morph path for every template feature Fez supports, including node identity, focus, live form properties, handler closures, lifecycle order and transitions.
 * No template syntax change; existing `.fez` files compile to the new form unchanged.
-* The decision to ship is made on measurements (Phase 0), not on the Lit analogy.
+* Ship only when it beats the best cheaper fix to the current renderer by a clear margin, measured (Phase 0).
 
 ## Non-goals
 
 * Runtime-compiled templates (`<script fez>`, `Fez.compile`, string `HTML`): they keep the string + morph path.
 * Shadow DOM, native custom-element hosts (see `./doc/standards-plan.md`, step 7), SSR hydration.
 * Replacing the morph for pjax or server HTML.
+* Skipping expression evaluation for unchanged parts (needs dirty tracking below the top-level state key).
 
 ## User-facing behavior
 
 * Nothing to change in components.
-* The plugin gets an option, `fez({ parts: true })`, during rollout; it becomes the default once Phase 4 passes, and the option is removed.
+* The plugin gets an option, `fez({ parts: true })`, during rollout; it becomes the default once the parity phase passes, and the option is removed.
 * One semantic difference, to document: the morph re-syncs every node on every render, so a DOM edit made by outside code inside a component is reverted by its next render.
   The part renderer only touches nodes whose value changed, so such an edit survives (Lit behaves the same way).
   Code that must survive renders already uses `fez:keep` or a template-less controller component, so this should only affect code that relied on the revert by accident.
-* `afterRender()` still runs after every render; the hash-skip (identical output means no morph) is replaced by per-part value comparison.
+* `afterRender()` still runs after every render.
 
-## Technical design
+## Phase 0: measure before building
+
+Phase 0 decides whether the part renderer is worth building at all.
+It changes no shipped runtime code: the harness, case components, instrumented builds and prototypes live in `./benchmark/`.
+A cheap fix that wins in 0a becomes its own feature, with tests, outside this plan.
+
+### Harness
+
+* `bun run build` is a prerequisite; the runner records the fez commit it measured.
+* `./benchmark/build.js` makes two builds of the core (`src/fez-core.js` plus the case modules, through esbuild):
+  * `stock`: unchanged source, for the timing comparisons.
+  * `profiled`: an esbuild `onLoad` transform of `./src/fez/instance.js` and `./src/fez/lib/fez-morph.js` inserts `__fezBench.enter(phase, uid)` / `leave()` calls around each step of `fezRender` / `fezRenderPass`, and around the child mount, prop refresh and teardown calls in the differ.
+    The transform matches exact anchor strings and fails the build when one is missing, so a refactor breaks the harness loudly instead of measuring nothing.
+    Source-level instrumentation is used because wrapping methods from outside misses them: `fezRegisterBindMethods` binds every prototype method onto each instance at mount, the scheduler captures the bound `fezRender`, a precompiled render lives on the registered subclass (`fezHtmlFunc`, set from `FEZ_TEMPLATE` in `./src/fez/connect.js`), and live slots call the internal `nodeMorph`, not `Fez.nodeMorph`.
+* Phases recorded per render: read-set setup and `beforeRender`, task deps check, template evaluation, handler rewrite (`fezParseHtml`), hash (`Fez.util.fnv1`) and the slot comparison, parse (the `innerHTML` assignment itself), key promotion, keep, input save / restore, flip measure / play, morph (excluding child work), child mount, child prop refresh (`getProps`, `fezApplyProps`, `onRefresh`), teardown, post-process, `afterRender`, and a residual bucket that must stay small.
+* Every record carries the component UID, parent UID, frame number and action id.
+  Times are exclusive through a synchronous enter/leave stack; the harness asserts that exclusive phases add up to the measured synchronous time of each render.
+* An action is measured until the render queue is drained: child renders that `fezApplyProps` schedules for a later frame belong to the action that caused them.
+  The harness waits for the expected DOM and for no pending `fezRender` ticks before the next sample.
+* Primary metric: synchronous renderer CPU per action (all renders the action caused, summed).
+  Secondary, reported separately: frames until settled, scheduling delay, and layout (Chromium trace of the action, not a single forced `offsetHeight` read, because flip and size animations read and write geometry inside and after the render).
+* Every variant gets the same scheduling: vanilla and prototype updates also run in the next animation frame, so none wins by skipping the frame Fez waits for.
+* Statistics: profiled runs give the phase split only; timing comparisons use the stock build.
+  Variants are interleaved, each case runs in 5 independent page loads of 20 measured actions after 5 warm-ups, tiny actions are batched to stay well above timer resolution, and the report gives medians with an interquartile range.
+* Chromium always, with a second pass at 4x CPU throttling (CDP, Chromium only); WebKit when Playwright has it, labeled separately and never throttled.
+* Also measured per case: cold mount, warm mount (after the template was seen once), teardown, and retained heap after 10 mount / destroy cycles.
+* Output: tables in this document and raw JSON in `./tmp/part-renderer-bench.json`.
+
+### Cases
+
+Each case is `./benchmark/cases/bench-<name>.fez` (component names need a dash), compiled with `compileFileToModule`, the plugin path.
+
+| Case | Setup | Measured actions |
+|---|---|---|
+| `bench-one-cell` | 1000 rows of 5 cells, plain elements | change one cell's text |
+| `bench-reorder` | 1000 keyed single-root rows, with and without `fez:animate="flip"` | swap two rows; reverse; remove one from the middle; interrupt a running flip |
+| `bench-form` | 200 fields, each with its own state key, `value={state.f12}`, a `class:` error, some `fez:this`, some `fez:bind` | an input handler writing one field; a bound field with validation; an unrelated update while a field holds unsaved text; a programmatic reset |
+| `bench-rows` | 500 row components, the mail-boss message list shape | change a primitive prop of one row; replace one row's object prop; write one row's object in place; pass a fresh callback to every row; change a parent value no row reads; change live-slot content of one row; append 50 rows (reset to 500 outside timing) |
+| `bench-toggles` | 60 `{#if}` sections behind checkboxes | open one section; close it |
+| `bench-skip` | a 300-node template | a write to a key the template does not read; `refresh()` with identical output; two writes that return to the original output in one frame; a handler-only change; identical HTML with a replaced `:prop` object |
+| `bench-small` | a counter with 3 nodes | increment |
+
+For each case the report also gives render counts, hash-skip hits, hash matches overridden by changed slot values, and child `getProps` / `fezApplyProps` / `onRefresh` / mount / destroy counts.
+
+### Phase 0a: cheap fixes to the current renderer
+
+Each fix is a benchmark-only variant, measured alone and combined, against `stock`:
+
+1. Compile-time feature flags: the plugin records which directives a template uses (`fez:this`, `fez:use`, `fez:class`, `fez:bind`, boolean attributes, inputs), and `fezRenderPostProcess` / the input save and restore skip the scans a template cannot need.
+   Slots and `{@html}` keep the conservative path.
+2. Skip the inline-handler regex of `fezParseHtml` for precompiled output, which binds handlers through `fez-on`, keeping whitespace and `{@html}` behavior.
+3. Hash-skip: direct comparison with the previous string against the full FNV pass, with its memory cost.
+4. One traversal of the detached tree for key promotion and the directive index.
+5. A fast path in the differ for keyed siblings that kept their order, before it allocates its maps and candidate lists.
+6. Row-level caching: reuse the string of a keyed row whose item and store version did not change, with explicit handling of dependencies outside the item and of child refresh.
+
+The best combination that keeps parity (the existing browser suite passes) is the baseline the part renderer must beat.
+
+### Phase 0b: prototype
+
+`./benchmark/proto/parts.js` implements the part model for `bench-one-cell`, `bench-reorder`, `bench-small` and `bench-skip` only:
+
+* Hand-written hole lists for those templates, one `<template>` parse per class, clone per instance.
+* Values evaluated exactly as production would: the full values array, through the same reactive store and read tracking, with the same expressions, allocations and per-hole comparisons; keyed reconciliation with Lit's `repeat` approach.
+* It skips directives and child components, so it is a ceiling for those cases only.
+* `vanilla` (hand-written direct DOM writes) stays a separate floor, never the comparison.
+
+### Decision
+
+* Go to Phase 1 when all hold:
+  * the prototype is at least 2x faster than the best 0a combination in synchronous renderer CPU on at least two of `bench-one-cell`, `bench-reorder` and `bench-rows` (for `bench-rows`: estimated from the measured share of parse, diff and post-process work, since the prototype has no child components);
+  * it is no slower than 1.1x on `bench-small` and on every `bench-skip` action;
+  * in the mail-boss sample, the work holes remove (parse, diff, post-process) is at least half of render CPU, weighted by how often each component renders.
+    Removing half of the time caps the gain at 2x, which is why the threshold is 2x, not more.
+* Otherwise stop here, ship the winning 0a fixes as their own features, and record the numbers in this document.
+
+### Mail-boss sample
+
+* The profiled core is loaded into mail-boss before any component registers (a local build that imports it in place of `@dinoreic/fez/core`), so every instance is instrumented.
+* A scripted dev-browser session on http://lvh.me:3125: open the inbox, switch mailboxes, open a long thread, type in compose, switch chat channels, flip calendar views, open admin panes.
+* Output: per component, render count, render CPU and phase split; and how many templates would be eligible for parts (see Phase 1) together with their share of render CPU.
+
+## Technical design (Phase 1 onward, if Phase 0 says go)
 
 ### Emitted form
 
@@ -51,99 +139,96 @@ FEZ_TEMPLATE = {
       { kind: 'attr', name: 'class', strings: ['card ', ''] },
       { kind: 'text' },
     ],
-    // runs in the render pass, returns the values array (nested arrays for blocks)
+    // evaluated in the render pass, returns the values array (nested arrays for blocks)
     values: function () { const fez = this; return [fez.state.items.map(...), [fez.state.mode], fez.state.count] },
   },
 }
 ```
 
-* `html` is parsed once per component class into a `<template>` (one `innerHTML` per class, not per render).
-* Markers: element holes get a `fez-p` attribute (removed after the first walk), text and block holes are comment markers, so the walk needs no selectors.
-* `values()` replaces the template literal: same expressions, same free-name rewriting (`rewriteFreeNames`), but it returns raw values instead of escaped strings.
-  Escaping disappears for text and attributes, because they are written with `textContent` / `setAttribute`.
-* A template is eligible only if every construct maps to a hole kind below; anything else (for example a tag name or attribute name built from an expression) keeps today's literal path, decided per component at build time.
+* `html` is parsed once per component class into a `<template>`, in the context the class root needs (table rows, SVG, `textarea` / `title` content), since `createRootNode` can pick the root element per node.
+* Markers: element holes get a `fez-p` attribute (removed after the first walk), text and block holes are comment markers.
+  Markers stay in `childNodes` after mount; their effect on code that walks children, on serialized HTML and on adjacent text nodes is specified and tested.
+* `values()` replaces the template literal: same expressions, same free-name rewriting (`rewriteFreeNames`), same lexical scope for module names, but raw values instead of escaped strings.
+  Values are normalized before comparison the way the string path renders them (nullish text is empty, quoted and unquoted boolean attributes as `Fez.util.htmlAttr` and the post-render cleanup treat them).
+* A template is eligible only if every construct maps to a supported hole kind; anything else keeps today's literal path, decided per component at build time, and the plugin can report why.
 
 ### Hole kinds
 
 | Template construct | Hole | Commit on change |
 |---|---|---|
-| `{expr}` in text | `text` | one text node's `data` |
-| `attr={expr}`, `"a {b} c"`, `class:x`, `style:x` | `attr` | `Fez.util.htmlAttr` rules: drop on `null` / `undefined`, boolean attributes by truthiness, `class:` / `style:` merged as today |
-| `value=`, `checked=`, `selected=` on form controls | `attr` + property | attribute and property, only when the template value changed (the rule `fezSaveInputValues` enforces today) |
-| `:prop` on a child component | `prop` | `child.fezApplyProps` with the new value; no `fezGlobals` slot round trip |
-| `:prop` on a plain element, `fez:use`, `fez:this`, `fez:bind`, `fez:class` | `element` | the post-process step for that node only (today `fezRenderPostProcess` scans the whole root) |
-| `on<event>` | none | precompiled handlers are closures already (`fez-on`); loop closures bind per row instance |
+| `{expr}`, `{@json}` | `text` | one text node's `data` |
+| `attr={expr}`, `"a {b} c"`, `class:x`, `style:x` | `attr` | `Fez.util.htmlAttr` rules, `class:` / `style:` merged as today |
+| `value`, `checked`, `selected`, `textarea` body, `select` options | `control` | a policy matching the differ: no write to a focused control, file inputs untouched, defaults compared, `select` options reconciled together, bound and ref'd controls keep typed values. Until it exists, templates with controls stay on the literal path. |
+| child component tag | `component` | one commit per component per render: all attributes and raw props assembled, the `PROPS` schema applied once, removed keys and defaults handled, then `fezApplyProps` with the complete props object, so `onRefresh` fires once, with an empty `changed` on passes that reach it today. Holds the mounted wrapper or instance, never the original tag, which mounting replaces. Supports `node.props` before connection. |
+| `on<event>`, braced `fez:use` | `handler` | handlers and actions stay in `RenderSlots`: captured values and loop indices are refreshed on every render even when nothing visible changed, dispatch resolves the current slot, `this` and cancellation behave as today, and slots publish only when the render succeeds |
+| `:prop` on a plain element | none | not processed by `fezRenderPostProcess` today; compatibility defined separately before it is eligible |
+| `fez:this`, `fez:bind`, `fez:class`, `fez:use` | `element` | the post-process step for that node only; `fez:bind` re-reads its state path and updates its destination after a reorder |
+| `fez:keep` | `keep` | a boundary: the mounted subtree is preserved while the keep value is unchanged and replaced when it changes; holes inside are not committed while it is kept (the todo demo keeps `Math.random()` in a kept subtree on purpose) |
 | `{#if}` / `{:else if}` / `{:else}` / `{#unless}` | `branch` | keep the instance of the active branch, swap on branch change |
-| `{#each}` / `{#for}` | `each` | unkeyed: by index; keyed (`(key)`): Lit `repeat` style reorder by key, rows keep their nodes and child components |
-| `{#key expr}` | `branch` keyed on `String(expr)` | new instance when the key changes (fresh nodes, `fez:in` plays) |
-| `{#await}` | `branch` driven by `Fez._.fezAwait` | as today: pending / then / catch branch |
-| `{@html}` | `html` | `Fez.nodeMorph` into the range between its markers (external HTML keeps the morph) |
-| `{@const}` / `{@block}` | none | compile-time only |
-| `<slot />` | `slot` | never touched by the part renderer; the live slot is morphed by the parent, as today (`./src/fez/lib/fez-morph.js`) |
+| `{#each}` / `{#for}` | `each` | unkeyed: by index; keyed: reorder by key for single-root rows only at first. Identity rules match the compiler's today: `key=` on the first element, explicit `key` wins, positional internal keys inside rows, `fez-key` / `_fezKey`, nested loops, duplicate keys, generated `fez:this` ids |
+| `{#key expr}` | `branch` | new instance when `String(expr)` changes, with the same visible key the compiler emits now |
+| `{#await}` | `branch` | driven by `Fez._.fezAwait`, with await ids that include the enclosing loop indices |
+| `{@html}` | not eligible | needs a range-aware differ (the current one diffs all children of an element target); templates with it stay on the literal path |
+| `{@const}`, `{@block}` | none | compile time, with `{@const}`'s branch-local scope kept |
+| `<slot />` | `slot` | the existing protocol, extracted and shared: mount-time placement of the moved children, the live-slot preservation check, parent-owned directives and CSS ownership (`fez-slot`); rebuild and unwrap unchanged |
 
 ### Runtime
 
-* New module `./src/fez/lib/part-renderer.js` in the core: `createInstance(template)` clones and walks the template once and returns part objects; `commit(instance, values)` compares each value with the last committed one and commits only differences.
-* Comparison: `Object.is` for primitives; for objects read from the store, the store version (`storeVersion` in `./src/fez/lib/store-version.js`) so an in-place write (`task.done = true`) still counts as a change, the same rule `RenderSlots.valuesChanged` uses today.
-* `fezRenderPass` branches: a class with `FEZ_TEMPLATE.parts` runs `values()` inside the existing render scope (read tracking, `beforeRender`, `this.fezCheckTasks()` unchanged), then `commit`, then `afterRender`.
-  The first render appends the instance's fragment to `this.root`; there is no detached `newNode`, no `fezParseHtml`, no hash.
-* Directives run per affected node: `fez:in` when a branch or row instance is inserted, `fez:out` before it is removed (the node stays until the outro ends, as `runTransition` does now), `fez:animate="flip"` measures the rows of an `each` part before a reorder and plays after it, `fez:animate="height"` is unchanged (it observes size).
-* Child components inside a part template mount through their tag's `connectedCallback` when the instance is inserted, and are destroyed by the existing MutationObserver when it is removed.
-  Prop changes reach a preserved child through `fezApplyProps`, which already re-renders on change and calls `onRefresh(props, changed)`.
-* Input values: a part never rewrites an unchanged `value`, so typed text survives without `fezSaveInputValues` / `fezRestoreInputValues`.
-* Errors: `values()` throwing is the template runtime error of today (`wrapRender` in `./src/fez/lib/render-wrap.js`): nothing is committed and the last DOM stays; an `onError` boundary gets it.
-
-### What stays on the morph
-
-* A parent re-render never morphs into a part-rendered child: a preserved child is skipped by `shouldPreserveFezComponent` and refreshed through props, as today.
-* Pjax and `Fez.nodeMorph` over a page with part-rendered components: components are preserved or rebuilt by the same rules (`fez-key`, signatures), never morphed inside.
-* `{@html}` content, live slot content and runtime-compiled components.
+* New module `./src/fez/lib/part-renderer.js` in the core: `createInstance(template)` clones and walks the template once; `commit(instance, values)` compares and commits.
+* Comparison: `Object.is`, plus the store version for objects read from the store (`storeVersion`), the rule `RenderSlots.valuesChanged` uses today.
+* Transaction: every expression that can throw (values, keys, attribute normalization, prop assembly) is evaluated before the first DOM write; cached values, versions and handler tables are published only after the commit succeeded.
+  A template error keeps the last DOM and goes to the `onError` boundary as today; recovery from a failure inside the commit is specified and tested separately.
+* Scope: `fezRenderPass` keeps its boundaries. Values are evaluated inside the render scope (read tracking, `beforeRender`, tasks); child mounts, prop commits and post-process run with the silent scope and read tracking suspended exactly where the morph suspends them today, so a child callback, publish or error boundary can still schedule a parent render.
+* Removal: holes that remove nodes call the differ's removal hooks (`beforeRemove` on the node and descendant components before detachment or outro), keep `_fezLeaving` and pointer-event suppression during an outro, and detach for sure afterwards; the MutationObserver stays the safety net, not the mechanism.
+* Directives per affected node: `fez:in` when a branch or row instance is inserted, `fez:out` before removal, `fez:animate="flip"` measured around an `each` reorder, `fez:animate="height"` unchanged.
+* External DOM: a parent never morphs into a part-rendered child (preserved children refresh through props); pjax and `Fez.nodeMorph` preserve or rebuild components by today's rules.
 
 ## Phases
 
-0. Measure (gate).
-   * A benchmark page in `./benchmark/` with precompiled components: 1000-row list with one cell changing, 1000-row reorder, a 200-field form while typing, a mail-boss style message list (row components with props), and a toggle-heavy settings pane.
-   * Record per render: `values()` / string build, `innerHTML` parse, morph, post-process, using the full build and the core build.
-   * Proceed only if parse + morph + post-process is the majority of render time on these cases and a quick prototype of the text and attribute holes shows at least a 3x gain on the one-cell update.
-     Otherwise stop and record the numbers here; the cheaper fix may be targeted (for example skipping `fezRenderPostProcess` scans when no directive changed).
-1. Static structure.
-   * IR from `compileTemplateLiteral` (extend it to return a hole list instead of a literal when `parts` is set), `text` and `attr` holes, `part-renderer.js` with clone, walk and commit.
-   * Templates with blocks keep the literal path.
-2. Blocks: `branch` (`if`, `unless`, `key`, `await`) and `each` (unkeyed, keyed), nested templates.
-3. Directives and components: `prop`, `element` holes, child components, slots, `fez:in` / `fez:out`, `fez:animate`, `{@html}`.
-4. Parity.
-   * Run every browser test (`./test/browser/*.test.js`) and the template comparison suite in both modes (a test-only switch that forces the literal path).
-   * DOM snapshot parity: render every component in `./pages_src/root/fez/` and every mail-boss page in both modes and compare `innerHTML` after the same interaction script.
-5. Default on: the plugin emits parts for every eligible template, the `parts` option is removed, and the docs (`./AGENTS.md`, `./README.md`, changelog) describe the external-DOM-edit difference.
+0. Measure (above): harness, 0a, 0b, decision. Stop or go.
+1. Compiler feasibility.
+   * Build the IR before the destructive rewrites in `compileTemplateLiteral` (handlers, colon props, keys), keeping lexical scope, TypeScript import retention, module-name diagnostics, truthiness helpers and await ids.
+   * Eligibility report over `./pages_src/root/fez/` and mail-boss: templates eligible, fallback reasons, and their share of render CPU from the Phase 0 sample. The review's in-memory compile of the 58 demo files counted 60 templates, 40 with handlers or actions and 42 with blocks, so early eligibility is narrow.
+2. Static structure: `text`, `attr`, `handler`, `element` holes; templates without blocks, controls, components or slots.
+3. Blocks: `branch` and `each` (keyed single-root rows first), `keep`.
+4. Components and slots: `component` hole with the one-commit protocol, `slot`, transitions, `control`.
+5. Parity.
+   * Fixtures compiled with `compileFileToModule` in both modes; every test asserts which renderer actually ran (many existing browser fixtures use runtime `HTML` or `Fez.compile`, which stay on the literal path).
+   * Behavioral assertions beyond `innerHTML`: node and component identity, focus and selection, live form properties, handler closures and indices, lifecycle counts, animation behavior.
+   * Mixed trees: literal parents with part children and the reverse, nested slots, rebuild and unwrap.
+6. Default on: the plugin emits parts for every eligible template, the `parts` option is removed, and the docs (`./AGENTS.md`, `./README.md`, changelog) describe the external-DOM-edit difference.
 
 ## Affected files
 
-* `./src/fez/lib/template-compiler.js`: hole IR alongside the literal output.
-* `./src/fez/lib/template-precompile.js`, `./src/fez/compile-module.js`: emit `FEZ_TEMPLATE.parts`.
+* `./src/fez/lib/template-compiler.js`: the IR alongside the literal output.
+* `./src/fez/lib/template-precompile.js`, `./src/fez/compile-module.js`, `./src/fez/plugin.js` (today it forwards only `minify`): emit `FEZ_TEMPLATE.parts`, the `parts` option, eligibility reasons.
 * `./src/fez/lib/part-renderer.js` (new), `./src/fez/instance.js` (`fezRenderPass` branch), `./src/fez/connect.js` (class setup).
+* `./src/fez/lib/morph.js`, `./src/fez/lib/fez-morph.js`: removal hooks, slot placement and live-slot refresh extracted for sharing.
+* `./src/fez/lib/render-slots.js`: kept for handlers and actions.
 * `./src/fez/lib/transitions.js`: in / out / flip hooks callable per part instance.
-* `./src/fez/lib/render-slots.js`: no longer used by part-rendered components except for loop handler closures.
-* Tests: `./test/part-renderer.test.js` (unit), browser parity runs, the benchmark page.
+* `./benchmark/` (Phase 0), `./test/part-renderer.test.js`, browser parity runs.
 
 ## Validation and acceptance criteria
 
-* All existing unit and browser tests pass with parts on.
-* DOM snapshot parity on all demo components and mail-boss pages (identical `innerHTML` after the scripted interactions, ignoring `fez-p` markers which never reach the live DOM).
-* The Phase 0 benchmark shows at least 3x faster renders for the one-cell update and no regression above 10% on any case.
-* Core build growth at most 8 KB minified; emitted module size per component measured and reported for mail-boss.
+* Phase 0: the decision above, recorded with its tables.
+* Production: on the Phase 0 cases, the real renderer (not the prototype) is at least 2x faster in synchronous renderer CPU than the shipped renderer with the 0a fixes on the target cases, and no slower than 1.1x on `bench-small` and `bench-skip`; the mail-boss sample confirms the gain on real templates.
+* All unit and browser tests pass, with the parity tests asserting the parts renderer ran.
+* Core build growth at most 8 KB minified across its chunks; emitted module size per component reported for mail-boss.
 
 ## Open questions
 
 * Opt-in shape during rollout: a plugin option for the whole app (proposed) or per component (`META = { parts: true }`), which helps bisect a parity bug in a large app.
-* Whether to keep the morph as a debug fallback after Phase 5 (a `Fez.parts = false` switch) or delete the literal path for precompiled templates entirely.
-* Whether `{@html}` should morph into its range (keeps focus and child components inside it) or replace it (simpler, matches Lit's `unsafeHTML`).
+* Whether to keep the morph as a debug fallback after the default switch (a `Fez.parts = false` switch) or delete the literal path for precompiled templates.
+* `{@html}`: a range-aware differ (keeps focus and child components inside) or a plain replace (simpler, like Lit's `unsafeHTML`).
 
 ## Deferred questions
 
-* Using parts for runtime-compiled templates: possible (the compiler could build the IR in the browser), but it only pays off for apps that do not use the plugin.
+* Dirty tracking below the top-level state key, so unchanged rows skip evaluation too: the only route to render cost proportional to what changed.
+* Parts for runtime-compiled templates: possible (the compiler could build the IR in the browser), but it only pays off for apps that do not use the plugin.
 
 ## Answered decisions
 
 * Precompiled templates only: the plugin sees the whole template, and the runtime compiler stays as it is.
 * The morph remains the mechanism for HTML that comes from outside a template.
-* Phase 0 is a hard gate: no implementation without numbers.
+* Phase 0 is a hard gate, and the bar is the best cheap fix to the current renderer, not the current renderer.
+* Instrumentation is a benchmark-only source transform, because outside wrappers miss per-instance bound methods and internal calls.
