@@ -1,0 +1,44 @@
+<xmp fez="bench-rows-cb">
+<script>
+  const item = (i) => ({ id: i, title: `Message ${i}`, count: i % 7, subject: `Subject line ${i}`, from: `sender${i}@example.com` })
+
+  class {
+    init() {
+      this.state.items = Array.from({ length: 500 }, (_, i) => item(i))
+      this.state.unrelated = 0
+      this.state.picked = null
+      window.benchCase = this
+    }
+
+    pick(id) {
+      this.state.picked = id
+    }
+
+    // a parent value no row reads, with a fresh callback prop on every row
+    act_unrelated() {
+      this.state.unrelated++
+    }
+  }
+</script>
+
+<h3>{state.unrelated}</h3>
+<div class="list">
+  {#each state.items as item (item.id)}
+    <bench-row-cb title={item.title} count={item.count} :item="item" :on_pick="(id) => fez.pick(id)"></bench-row-cb>
+  {/each}
+</div>
+</xmp>
+
+<xmp fez="bench-row-cb">
+<script>
+  class {
+    PROPS = {
+      count: { type: Number, default: 0 },
+      item: Object,
+      on_pick: { type: Function, state: true, default: () => {} },
+    }
+  }
+</script>
+
+<div class="row"><b>{props.title}</b> <i>{props.count}</i> <span>{props.item.subject}</span> <em>{props.item.from}</em></div>
+</xmp>

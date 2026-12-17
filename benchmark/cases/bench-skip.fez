@@ -1,0 +1,68 @@
+<xmp fez="bench-skip">
+<script>
+  const ITEMS = Array.from({ length: 100 }, (_, i) => `item ${i}`)
+
+  class {
+    init() {
+      this.state.label = 'L'
+      this.state.hidden = 0
+      this.state.obj = { v: 'same' }
+      this.state.list = Array.from({ length: 30 }, (_, i) => ({ name: `n${i}` }))
+      this.state.picked = ''
+      window.benchCase = this
+    }
+
+    pick(x) {
+      this.state.picked = x.name
+    }
+
+    // a write to a key the template does not read
+    act_unread() {
+      this.state.hidden++
+    }
+
+    // refresh() with identical output
+    act_refresh() {
+      this.refresh()
+    }
+
+    // two writes that return to the original output in one frame
+    act_back() {
+      this.state.label = 'tmp'
+      this.state.label = 'L'
+    }
+
+    // new row objects behind the same visible text: only the handlers change
+    act_handlers() {
+      this.state.list = this.state.list.map((x) => ({ name: x.name }))
+    }
+
+    // identical HTML with a replaced :prop object
+    act_prop() {
+      this.state.obj = { v: 'same' }
+    }
+  }
+</script>
+
+<ul>
+  {#each ITEMS as it}
+    <li><b>{it}</b> <span>{state.label}</span></li>
+  {/each}
+</ul>
+<div class="handlers">
+  {#each state.list as x}
+    <i onclick={() => pick(x)}>{x.name}</i>
+  {/each}
+</div>
+<bench-skip-child :data="state.obj"></bench-skip-child>
+</xmp>
+
+<xmp fez="bench-skip-child">
+<script>
+  class {
+    PROPS = { data: Object }
+  }
+</script>
+
+<em>{props.data.v}</em>
+</xmp>

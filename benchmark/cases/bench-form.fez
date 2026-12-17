@@ -1,0 +1,55 @@
+<script>
+  const FIELDS = Array.from({ length: 200 }, (_, i) => i)
+
+  class {
+    init() {
+      for (const i of FIELDS) {
+        this.state[`f${i}`] = ''
+        this.state[`e${i}`] = false
+      }
+      this.state.bound = ''
+      this.state.boundBad = false
+      this.state.counter = 0
+      this.state.resets = 0
+      window.benchCase = this
+    }
+
+    typed(i, value) {
+      this.state[`f${i}`] = value
+    }
+
+    // an input handler writing one field
+    act_input() {
+      this.state.f12 = this.state.f12.length > 50 ? '' : `${this.state.f12}x`
+      this.state.e12 = this.state.f12.length % 2 === 1
+    }
+
+    // a bound field with validation
+    act_bound() {
+      this.state.bound = this.state.bound.length > 50 ? '' : `${this.state.bound}x`
+      this.state.boundBad = this.state.bound.length % 2 === 1
+    }
+
+    // an unrelated update while a field holds text the state does not have
+    act_unrelated() {
+      this.root.querySelectorAll('input')[40].value = `unsaved ${this.state.counter}`
+      this.state.counter++
+    }
+
+    // a programmatic reset of every field
+    act_reset() {
+      this.state.resets++
+      for (const i of FIELDS) {
+        this.state[`f${i}`] = `v${this.state.resets}`
+      }
+    }
+  }
+</script>
+
+<form>
+  <p class="counter">{state.counter}</p>
+  <label class="bound">Bound <input fez:bind="state.bound" class:bad={state.boundBad} /></label>
+  {#each FIELDS as i}
+    <label class="field">F{i} <input fez:this="field" value={state[`f${i}`]} class:bad={state[`e${i}`]} oninput="fez.typed({i}, this.value)" /></label>
+  {/each}
+</form>

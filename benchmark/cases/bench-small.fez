@@ -1,0 +1,18 @@
+<script>
+  class {
+    init() {
+      this.state.n = 0
+      window.benchCase = this
+    }
+
+    inc() {
+      this.state.n++
+    }
+
+    act_inc() {
+      this.state.n++
+    }
+  }
+</script>
+
+<button onclick="fez.inc()">{state.n}</button><span>x</span>

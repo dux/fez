@@ -1,5 +1,7 @@
 # Part renderer for precompiled templates
 
+Status: stopped after Phase 0 (see "Phase 0 results"); the cheap fixes that paid are next.
+
 ## Summary
 
 Today every render builds the whole template as an HTML string, parses it with `innerHTML` into a detached node and morphs the live DOM to it (`fezRenderPass` in `./src/fez/instance.js`, `Fez.nodeMorph` in `./src/fez/lib/morph.js` and `./src/fez/lib/fez-morph.js`).
@@ -122,6 +124,106 @@ The best combination that keeps parity (the existing browser suite passes) is th
 * A scripted dev-browser session on http://lvh.me:3125: open the inbox, switch mailboxes, open a long thread, type in compose, switch chat channels, flip calendar views, open admin panes.
 * Output: per component, render count, render CPU and phase split; and how many templates would be eligible for parts (see Phase 1) together with their share of render CPU.
 
+## Phase 0 results
+
+Measured on fez `d91cbe7`, Chromium through Playwright, cross-origin isolated pages (5 us timer), 5 page loads x 20 samples after 5 warm-ups per case and variant, variants interleaved.
+Render CPU per action is the synchronous time of every render the action caused, in ms (median, with the interquartile range for `stock`).
+Harness, cases and prototypes are in `./benchmark/` (`build.js`, `run.js`, `report.js`, `mailboss.js`); raw data in `./tmp/part-renderer-*.json`, the full report in `./tmp/part-renderer-report.md`.
+The cheap fixes were measured as benchmark-only source transforms; after they shipped, the harness builds only `stock` and `profiled`.
+The profiled build's phases add up to its measured render CPU (to within 0.15 ms, 1.5%, on every action), so the split below accounts for the whole render.
+
+### Decision
+
+| criterion | result | met |
+|---|---|---|
+| prototype at least 2x faster than the best cheap fix on 2 of one-cell, reorder, rows | one-cell 24x; reorder 6.2x to 15.5x; rows 1.8x to 2.0x (estimated) | yes |
+| no slower than 1.1x on `bench-small` and `bench-skip` | 0.2x to 0.6x of the best cheap fix | yes |
+| mail-boss: removable work at least half of render CPU | 40% | no |
+
+**Stop.** The part model wins by an order of magnitude on synthetic lists, but on mail-boss's real templates the work it removes is 40% of render CPU, so a perfect part renderer would make mail-boss renders at most about 1.7x faster.
+The rest is component mounting (20%), `beforeRender` code in the components (20%) and template evaluation (7%), which a part renderer does not touch.
+Eligibility points the same way: 81% of mail-boss render CPU is in templates that need the last phase (child components, form controls or slots), and 14% in templates with `{@html}` (`ui-icon` alone renders 577 times), which no phase covers.
+
+Next, instead of the part renderer:
+
+* Shipped: the cheap fixes that paid, a1 (the plugin emits the directives a template can produce, `FEZ_TEMPLATE.directives`, and the runtime skips the other post-render scans, 1.1x), a5 (the differ pairs keyed siblings that kept their order without its key maps, 1.0x to 1.2x) and a3 (hash-skip compares the previous HTML string, up to 1.3x when many children re-render); together 1.1x to 1.5x.
+  a2 (skip the handler regex) gained nothing measurable and is dropped.
+* Measure the two biggest real costs next: component mount (20% of mail-boss render CPU, for example `fezRegisterBindMethods` walks the prototype chain and binds every method on every mount) and the per-render `beforeRender` derivations of the hottest components.
+
+### Render CPU per action
+
+| case | action | stock | best 0a | a1235 | proto | vanilla | proto vs best 0a |
+|---|---|---|---|---|---|---|---|
+| bench-one-cell | cell | 22.2 (21.2-23.2) | 16.0 a1235 | 16.0 | 0.665 | 0.025 | 24.0x |
+| bench-reorder | swap | 14.1 (13.5-14.8) | 10.9 a1235 | 10.9 | 0.705 | 0.035 | 15.5x |
+| bench-reorder | reverse | 14.9 (14.5-15.5) | 13.1 a1235 | 13.1 | 2.12 | 1.51 | 6.2x |
+| bench-reorder | remove | 11.9 (11.6-12.4) | 9.59 a1235 | 9.59 | 0.650 | 0.030 | 14.8x |
+| bench-reorder-flip | swap | 22.9 (22.3-23.9) | 20.3 a1235 | 20.3 | - | - | - |
+| bench-reorder-flip | reverse | 34.4 (33.3-36.1) | 31.8 a1235 | 31.8 | - | - | - |
+| bench-reorder-flip | interrupt | 65.5 (63.5-71.5) | 60.3 a1235 | 60.3 | - | - | - |
+| bench-form | input | 2.67 (2.59-2.82) | 2.33 a1235 | 2.33 | - | - | - |
+| bench-form | bound | 2.61 (2.49-2.72) | 2.26 a1235 | 2.26 | - | - | - |
+| bench-form | unrelated | 2.56 (2.52-2.63) | 2.25 a1235 | 2.25 | - | - | - |
+| bench-form | reset | 2.70 (2.62-2.78) | 2.42 a1235 | 2.42 | - | - | - |
+| bench-rows | primitive | 9.60 (9.34-10.1) | 8.06 a1235 | 8.06 | - | - | - |
+| bench-rows | replace | 9.31 (8.91-9.69) | 7.66 a1235 | 7.66 | - | - | - |
+| bench-rows | inplace | 9.27 (8.94-9.69) | 7.58 a1235 | 7.58 | - | - | - |
+| bench-rows | unrelated | 9.20 (8.89-9.60) | 7.41 a1235 | 7.41 | - | - | - |
+| bench-rows | slot | 9.34 (8.92-9.84) | 7.63 a1235 | 7.63 | - | - | - |
+| bench-rows | append | 12.3 (11.8-12.8) | 10.3 a1235 | 10.3 | - | - | - |
+| bench-rows-cb | unrelated | 9.31 (9.02-9.72) | 6.25 a1235 | 6.25 | - | - | - |
+| bench-toggles | open | 0.928 (0.895-0.975) | 0.775 a1235 | 0.775 | - | - | - |
+| bench-toggles | close | 0.837 (0.785-0.895) | 0.680 a1235 | 0.680 | - | - | - |
+| bench-skip | unread | 0 (no render) | 0 | 0 | 0 | - | - |
+| bench-skip | refresh | 0.106 (0.104-0.112) | 0.096 a1235 | 0.096 | 0.056 | - | 1.7x |
+| bench-skip | back | 0.108 (0.103-0.113) | 0.097 a3 | 0.098 | 0.050 | - | 1.9x |
+| bench-skip | handlers | 0.125 (0.119-0.133) | 0.113 a1235 | 0.113 | 0.067 | - | 1.7x |
+| bench-skip | prop | 1.39 (1.36-1.41) | 1.10 a1235 | 1.10 | 0.052 | - | (no child in proto) |
+| bench-small | inc | 0.084 (0.075-0.091) | 0.066 a1235 | 0.066 | 0.013 | 0.011 | 4.9x |
+
+* At 4x CPU throttling the ratios hold (one-cell: stock 94 ms, a1235 67 ms, prototype 2.5 ms).
+* `bench-rows-cb`: a fresh callback prop re-renders all 500 rows on every parent render (501 renders per action); they hash-skip, so it costs about the same as `bench-rows` without callbacks.
+* Mount: the prototype mounts 2x to 4x faster than stock (one-cell cold mount 10.7 ms stock, 7.9 ms a1235, 4.5 ms prototype); teardown is equal; memory retained after 10 mount cycles is within 2% between stock and a1235.
+
+### Where a stock render spends its time
+
+Removable = parse, morph, post-process, key promotion, hash, handler rewrite, input save / restore, keep (exclusive times; child renders, mounts and prop refreshes are their own phases).
+
+| case | action | render | removable | top phases |
+|---|---|---|---|---|
+| bench-one-cell | cell | 23.0 | 92% | morph 15.0, parse 2.54, template 1.46, inputs 1.23, keys 1.14 |
+| bench-reorder | swap | 14.5 | 92% | morph 10.2, parse 1.34, template 0.905, inputs 0.730, post 0.525 |
+| bench-reorder-flip | reverse | 35.5 | 51% | flip 16.6, morph 13.7, parse 1.54, post 1.37, template 0.930 |
+| bench-form | input | 2.82 | 87% | morph 1.44, parse 0.385, template 0.305, inputs 0.230, post 0.212 |
+| bench-rows | unrelated | 9.98 | 57% | morph 4.03, child-props 1.35, child-refresh 0.945, post 0.750, preserve-check 0.717 |
+| bench-rows-cb | unrelated | 11.4 | 53% | hash 2.44, morph 1.84, child-props 1.47, template 1.38, child-refresh 1.26 |
+| bench-toggles | open | 0.962 | 87% | morph 0.500, parse 0.150, template 0.080, post 0.065, keys 0.055 |
+| bench-skip | refresh | 0.131 | 15% | template 0.091, render 0.015, hash 0.011, handlers 0.009 |
+| bench-small | inc | 0.124 | 76% | morph 0.041, render 0.017, parse 0.016, post 0.013, keys 0.010 |
+
+### Mail-boss sample
+
+A scripted session in the running app (28 steps: inbox and every mailbox, a message, compose with typing, every chat container, six calendar views, admin org and container panes): 1422 renders, 340 ms render CPU, no page errors.
+
+| phase | ms | share |
+|---|---|---|
+| mount (child construction, init, onMount, props) | 70.5 | 20% |
+| before (`beforeRender` code) | 69.8 | 20% |
+| morph (removable) | 53.1 | 15% |
+| parse (removable) | 34.7 | 10% |
+| post-process (removable) | 24.4 | 7% |
+| template | 23.6 | 7% |
+| other removable (keys, inputs, hash, handlers, keep) | 26.1 | 8% |
+| everything else | 45.0 | 13% |
+
+| first phase that could render the template | components | share of render CPU |
+|---|---|---|
+| phase 4 (components, controls, slots) | 56 | 81% |
+| never (`{@html}`) | 4 | 14% |
+| unknown (not in the sources) | 2 | 2% |
+| phase 3 (blocks) | 1 | 2% |
+| phase 2 (static) | 5 | 1% |
+
 ## Technical design (Phase 1 onward, if Phase 0 says go)
 
 ### Emitted form
@@ -232,3 +334,4 @@ FEZ_TEMPLATE = {
 * The morph remains the mechanism for HTML that comes from outside a template.
 * Phase 0 is a hard gate, and the bar is the best cheap fix to the current renderer, not the current renderer.
 * Instrumentation is a benchmark-only source transform, because outside wrappers miss per-instance bound methods and internal calls.
+* Phase 0 stopped the part renderer: on mail-boss the work it removes is 40% of render CPU (bar: 50%), and 95% of that render CPU sits in templates only the last phase or no phase covers.

@@ -1,0 +1,43 @@
+<script>
+  const ROWS = Array.from({ length: 1000 }, (_, i) => ({ id: i, label: `item ${i}`, note: `note ${i}` }))
+
+  class {
+    init() {
+      this.state.order = ROWS.map((row) => row.id)
+      this.state.rows = ROWS.slice()
+      window.benchCase = this
+    }
+
+    show(order) {
+      this.state.order = order
+      this.state.rows = order.map((id) => ROWS[id])
+    }
+
+    act_swap() {
+      const order = this.state.order.slice()
+      ;[order[1], order[998]] = [order[998], order[1]]
+      this.show(order)
+    }
+
+    act_reverse() {
+      this.show(this.state.order.slice().reverse())
+    }
+
+    // a second swap while the first one's flip still runs
+    async act_interrupt() {
+      this.act_swap()
+      await this.tick()
+      this.act_swap()
+    }
+
+    reset() {
+      this.show(ROWS.map((row) => row.id))
+    }
+  }
+</script>
+
+<ul>
+  {#each state.rows as row (row.id)}
+    <li class="row" fez:animate="flip, duration=200"><span class="label">{row.label}</span> <small>{row.note}</small></li>
+  {/each}
+</ul>

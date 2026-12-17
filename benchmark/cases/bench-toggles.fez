@@ -1,0 +1,38 @@
+<script>
+  const SECTIONS = Array.from({ length: 60 }, (_, i) => `Section ${i}`)
+  const PARAS = Array.from({ length: 10 }, (_, i) => `paragraph ${i} with a few words of body text`)
+
+  class {
+    init() {
+      this.state.open = SECTIONS.map(() => false)
+      window.benchCase = this
+    }
+
+    toggle(i) {
+      this.state.open[i] = !this.state.open[i]
+    }
+
+    act_open() {
+      this.state.open[30] = true
+    }
+
+    act_close() {
+      this.state.open[30] = false
+    }
+  }
+</script>
+
+<div class="sections">
+  {#each SECTIONS as title, i}
+    <section>
+      <label><input type="checkbox" checked={state.open[i]} onchange="fez.toggle({i})" /> {title}</label>
+      {#if state.open[i]}
+        <div class="body">
+          {#each PARAS as para}
+            <p>{title}: {para}</p>
+          {/each}
+        </div>
+      {/if}
+    </section>
+  {/each}
+</div>

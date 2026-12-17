@@ -1,0 +1,22 @@
+<script>
+  const ROWS = Array.from({ length: 1000 }, (_, i) => ({ id: i, a: `a${i}`, b: `b${i}`, c: `c${i}`, d: `d${i}`, e: 0 }))
+
+  class {
+    init() {
+      this.state.rows = ROWS.map((row) => ({ ...row }))
+      window.benchCase = this
+    }
+
+    act_cell() {
+      this.state.rows[500].e++
+    }
+  }
+</script>
+
+<table>
+  <tbody>
+    {#each state.rows as row}
+      <tr><td>{row.a}</td><td>{row.b}</td><td>{row.c}</td><td>{row.d}</td><td>{row.e}</td></tr>
+    {/each}
+  </tbody>
+</table>

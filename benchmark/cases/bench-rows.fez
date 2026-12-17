@@ -1,0 +1,70 @@
+<xmp fez="bench-rows">
+<script>
+  const item = (i) => ({ id: i, title: `Message ${i}`, count: i % 7, subject: `Subject line ${i}`, from: `sender${i}@example.com`, note: `note ${i}` })
+
+  class {
+    init() {
+      this.state.items = Array.from({ length: 500 }, (_, i) => item(i))
+      this.state.unrelated = 0
+      this.state.n = 0
+      window.benchCase = this
+    }
+
+    // a primitive prop of one row
+    act_primitive() {
+      this.state.items[250].count++
+    }
+
+    // one row's object prop replaced
+    act_replace() {
+      this.state.items[250] = { ...item(250), subject: `Replaced ${++this.state.n}` }
+    }
+
+    // one row's object written in place
+    act_inplace() {
+      this.state.items[250].from = `changed${++this.state.n}@example.com`
+    }
+
+    // a parent value no row reads
+    act_unrelated() {
+      this.state.unrelated++
+    }
+
+    // the live slot content of one row
+    act_slot() {
+      this.state.items[250].note = `note ${++this.state.n}`
+    }
+
+    act_append() {
+      const start = this.state.items.length
+      this.state.items = this.state.items.concat(Array.from({ length: 50 }, (_, i) => item(start + i)))
+    }
+
+    reset() {
+      if (this.state.items.length !== 500) {
+        this.state.items = this.state.items.slice(0, 500)
+      }
+    }
+  }
+</script>
+
+<h3>{state.unrelated}</h3>
+<div class="list">
+  {#each state.items as item (item.id)}
+    <bench-row title={item.title} count={item.count} :item="item">{item.note}</bench-row>
+  {/each}
+</div>
+</xmp>
+
+<xmp fez="bench-row">
+<script>
+  class {
+    PROPS = {
+      count: { type: Number, default: 0 },
+      item: Object,
+    }
+  }
+</script>
+
+<div class="row"><b>{props.title}</b> <i>{props.count}</i> <span>{props.item.subject}</span> <em>{props.item.from}</em> <slot /></div>
+</xmp>
