@@ -26,6 +26,7 @@ export const CASES = {
   'bench-toggles': { actions: [['open', 'act_close'], ['close', null, 'act_open']] },
   'bench-skip': { actions: [['unread'], ['refresh'], ['back'], ['handlers'], ['prop']], repeat: 10, proto: true },
   'bench-small': { actions: [['inc']], repeat: 20, proto: true, vanilla: true },
+  'bench-mount': { actions: [['mount', 'act_unmount']] },
 };
 
 const FEZ_VARIANTS = ['stock'];
@@ -149,7 +150,7 @@ async function runLoad(browser, name, variant, opts, { heap }) {
       const teardown = { sync: removeSync, destroy: __fezBench.counters.teardown };
       await __fezBench.settle();
       const warm = await mount();
-      return { first: first.cpu, warm: warm.cpu, teardown };
+      return { first: first.cpu, warm: warm.cpu, firstPhases: first.phases, teardown };
     }, name),
   );
 
@@ -231,6 +232,7 @@ export function summarize(raw) {
           warm: median(loads.map((l) => l.mount.warm)),
           teardown: median(loads.map((l) => l.mount.teardown.sync + l.mount.teardown.destroy)),
           retainedKb: loads[0].mount.retainedKb,
+          firstPhases: loads[loads.length - 1].mount.firstPhases,
         },
         errors: [...new Set(loads.flatMap((l) => l.errors))],
         html: loads[0].html,

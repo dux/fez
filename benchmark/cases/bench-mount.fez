@@ -1,0 +1,40 @@
+<xmp fez="bench-mount">
+<script>
+  const NAMES = Array.from({ length: 500 }, (_, i) => `icon-${i % 40}`)
+
+  class {
+    init() {
+      this.state.items = []
+      window.benchCase = this
+    }
+
+    // mount 500 small child components, the ui-icon / ui-avatar shape
+    act_mount() {
+      this.state.items = NAMES.map((name, i) => ({ id: i, name }))
+    }
+
+    act_unmount() {
+      this.state.items = []
+    }
+  }
+</script>
+
+<div class="icons">
+  {#each state.items as item (item.id)}
+    <bench-icon name={item.name} size="16"></bench-icon>
+  {/each}
+</div>
+</xmp>
+
+<xmp fez="bench-icon">
+<script>
+  class {
+    PROPS = {
+      name: String,
+      size: { type: Number, default: 16 },
+    }
+  }
+</script>
+
+<span class="icon" style:width={props.size + 'px'}>{props.name}</span>
+</xmp>
