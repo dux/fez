@@ -315,7 +315,8 @@ describe("FezBase.castProp - single key", () => {
 describe("FezBase.getProps - cast applied on every path", () => {
   const node = (attrs, extra = {}) => ({
     tagName: "X-FOO",
-    attributes: Object.entries(attrs).map(([name, value]) => ({ name, value })),
+    getAttributeNames: () => Object.keys(attrs),
+    getAttribute: (name) => attrs[name] ?? null,
     ...extra,
   });
 

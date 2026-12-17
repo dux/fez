@@ -26,6 +26,37 @@ import {
 
 const BOOLEAN_ATTR_SELECTOR = [...BOOLEAN_ATTRS].map((name) => `[${name}]`).join(',');
 
+// Method names of a component class prototype, own and inherited, walked once
+// per prototype (see fezRegisterBindMethods). FezBase's internal fez* methods
+// are left out: Fez only calls them as methods (a scheduled render goes
+// through func.call(this)), and binding them was half of every mount's binds.
+const methodNames = new WeakMap();
+
+function methodsOf(proto) {
+  let names = methodNames.get(proto);
+  if (!names) {
+    names = [];
+    const seen = new Set(['constructor']);
+    for (let p = proto; p && p !== Object.prototype; p = Object.getPrototypeOf(p)) {
+      for (const name of Object.getOwnPropertyNames(p)) {
+        if (seen.has(name)) {
+          continue;
+        }
+        seen.add(name);
+        if (p === FezBase.prototype && name.startsWith('fez')) {
+          continue;
+        }
+        // the descriptor, never p[name]: that would run a getter before init
+        if (typeof Object.getOwnPropertyDescriptor(p, name).value === 'function') {
+          names.push(name);
+        }
+      }
+    }
+    methodNames.set(proto, names);
+  }
+  return names;
+}
+
 // `Fez(<uid>).fezGlobals.value(<key>)`, what the compiler writes for :attr
 const SLOT_VALUE_RE = /^\s*Fez\((\d+)\)\.fezGlobals\.value\((\d+)\)\s*$/;
 // `Fez._.POINTER[<uid>]`, what Fez.pointer(fn) hands out
@@ -201,31 +232,34 @@ export default class FezBase {
 
     let attrs = {};
 
-    // Collect attributes; fez-slot marks slot content for scoped CSS, it is no prop
-    for (const attr of node.attributes) {
-      if (attr.name !== 'fez-slot') {
-        attrs[attr.name] = attr.value;
+    // Collect attributes; fez-slot marks slot content for scoped CSS, it is no
+    // prop. :attr ones are evaluated after the others, so they win over a plain
+    // attribute of the same name.
+    // (names and getAttribute: iterating node.attributes builds an Attr object each)
+    let evaluated;
+    for (const name of node.getAttributeNames()) {
+      if (name[0] === ':') {
+        (evaluated ||= []).push(name);
+      } else if (name !== 'fez-slot') {
+        attrs[name] = node.getAttribute(name);
       }
     }
 
     // Evaluate :attr expressions. A template's :attr is a render slot reference
     // (see lib/render-slots.js) and a Fez.pointer() is a `Fez._.POINTER[<uid>]`
     // reference: both are read without evaluating code.
-    for (const [key, val] of Object.entries(attrs)) {
-      if ([':'].includes(key[0])) {
-        delete attrs[key];
-        const slot = val.match(SLOT_VALUE_RE);
-        const pointer = val.match(POINTER_RE);
-        try {
-          const newVal = slot
-            ? Fez._.instances.get(Number(slot[1]))?.fezGlobals.value(Number(slot[2]))
-            : pointer
-              ? Fez._.POINTER[pointer[1]]
-              : evaluate(`${key}="${val}"`, `return (${val})`).bind(newNode)();
-          attrs[key.replace(/^:/, '')] = newVal;
-        } catch (e) {
-          Fez.onError('attr', `<${tagName}> Error evaluating ${key}="${val}": ${e.message}`);
-        }
+    for (const key of evaluated || []) {
+      const val = node.getAttribute(key);
+      const slot = val.match(SLOT_VALUE_RE);
+      const pointer = !slot && val.match(POINTER_RE);
+      try {
+        attrs[key.slice(1)] = slot
+          ? Fez._.instances.get(Number(slot[1]))?.fezGlobals.value(Number(slot[2]))
+          : pointer
+            ? Fez._.POINTER[pointer[1]]
+            : evaluate(`${key}="${val}"`, `return (${val})`).bind(newNode)();
+      } catch (e) {
+        Fez.onError('attr', `<${tagName}> Error evaluating ${key}="${val}": ${e.message}`);
       }
     }
 
@@ -297,6 +331,18 @@ export default class FezBase {
       configurable: true,
     });
     return schema;
+  }
+
+  /** The PROPS names, memoized per class like propsSchema */
+  static propsNames() {
+    if (!Object.prototype.hasOwnProperty.call(this, '_propsNames')) {
+      Object.defineProperty(this, '_propsNames', {
+        value: Object.keys(this.propsSchema() || {}),
+        writable: true,
+        configurable: true,
+      });
+    }
+    return this._propsNames;
   }
 
   /**
@@ -493,15 +539,17 @@ export default class FezBase {
     }
 
     const out = {};
-    for (const name of Object.keys(schema)) {
+    for (const name of this.propsNames()) {
       const v = this.castProp(name, props?.[name], tagName);
       if (v !== undefined) {
         out[name] = v;
       }
     }
-    for (const [name, value] of Object.entries(props || {})) {
-      if (!(name in schema)) {
-        out[name] = value;
+    if (props) {
+      for (const name of Object.keys(props)) {
+        if (!(name in schema)) {
+          out[name] = props[name];
+        }
       }
     }
     return out;
@@ -1483,25 +1531,14 @@ export default class FezBase {
   }
 
   /**
-   * Bind all instance methods to this, walking the prototype chain
-   * so inherited FezBase methods (refresh, find, ...) bind too
+   * Bind all instance methods to this, own and inherited (refresh, find, ...),
+   * so this.method can be handed out as a callback. The names are collected
+   * once per class.
    */
   fezRegisterBindMethods() {
-    const methods = new Set();
-    let proto = Object.getPrototypeOf(this);
-    while (proto && proto !== Object.prototype) {
-      for (const name of Object.getOwnPropertyNames(proto)) {
-        if (name === 'constructor' || methods.has(name)) {
-          continue;
-        }
-        // read the descriptor, never this[name]: that would run getters before init
-        if (typeof Object.getOwnPropertyDescriptor(proto, name).value === 'function') {
-          methods.add(name);
-        }
-      }
-      proto = Object.getPrototypeOf(proto);
+    for (const name of methodsOf(Object.getPrototypeOf(this))) {
+      this[name] = this[name].bind(this);
     }
-    methods.forEach((name) => (this[name] = this[name].bind(this)));
   }
 
   /**

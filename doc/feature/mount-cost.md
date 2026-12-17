@@ -45,3 +45,19 @@ It measures the runtime after the Phase 0 fixes (`30b5c81`).
 4. Not the framework's: 19 ms of component `init` / `onMount` / `onRefresh` and 71 ms of `beforeRender` code in mail-boss belong to the app; the per-component numbers in the sample (`benchmark/mailboss.js` output) point at the components to look at.
 
 Fix 1 and 2 each need the whole test suite and a before/after run of `bench-mount` and the mail-boss sample.
+
+## Fixes applied
+
+* Fix 1, as measured: lazy binding (an accessor per method that binds on first access) made the icon mount slower, 18.6 ms to 22.0 ms: the first access of each method an instance calls during its mount and first render (`init`, `beforeRender`, the render steps) paid for an accessor call and a `defineProperty`, which costs more than binding them all up front.
+  What shipped instead: the method list is collected once per class (no prototype walk per mount), and FezBase's internal `fez*` methods (27 of 59) are no longer bound, since Fez only calls them as methods; every public and component method is still bound at mount.
+* Fix 2: `getProps` reads attributes with `getAttributeNames` / `getAttribute` (iterating `node.attributes` builds an `Attr` object each) in one pass, and `castProps` walks a memoized list of the `PROPS` names.
+  The constructor's field copy was left as it is: it is a few FezBase fields, about 2 us per mount together with the user class's initializers.
+
+| step | 500 icons before | after | mail-boss before | after |
+|---|---|---|---|---|
+| `mount:bind-methods` | 4.78 | 2.69 | 17.6 | 10.2 |
+| `mount:props` | 2.12 | 1.67 | 13.8 | 13.2 |
+| icon mount action, total render CPU | 18.6 | 15.7 | - | - |
+
+The mail-boss session totals vary by more than these steps between runs (live data, 334 ms and 361 ms render CPU), so only the per-step numbers compare.
+In mail-boss, `getProps` time is dominated by what the props carry (`:prop` render slots, casting), not by reading attributes, which is why it barely moved there.

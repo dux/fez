@@ -548,7 +548,7 @@ Mount runs `init(props)`, the first render (`beforeRender`, template, `afterRend
 
 A throw in `init`, the first render or `onMount` is reported as `Fez mount: [<name>] <name> failed to mount: ...` (or handed to an `onError` boundary) and the instance is destroyed, so its timers and subscriptions are released.
 A template runtime error on a later render keeps the last rendered DOM.
-Every class method (own and inherited FezBase ones) is bound to the instance at mount, so `this.method` can be passed as a callback and keeps `this`; getters are not bound.
+Every class method (own and inherited public FezBase ones; not FezBase's internal `fez*` methods) is bound to the instance at mount, so `this.method` can be passed as a callback and keeps `this`; getters are not bound.
 
 ## Scoped CSS
 

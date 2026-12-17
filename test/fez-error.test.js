@@ -76,7 +76,8 @@ describe('Static method errors include component name', () => {
   test('getProps attr error includes tagName', () => {
     const node = {
       tagName: 'TEST-WIDGET',
-      attributes: [{ name: ':bad', value: 'undefined_var' }]
+      getAttributeNames: () => [':bad'],
+      getAttribute: () => 'undefined_var'
     }
     const newNode = {}
 
@@ -90,7 +91,8 @@ describe('Static method errors include component name', () => {
   test('getProps JSON error includes tagName', () => {
     const node = {
       tagName: 'DATA-VIEW',
-      attributes: [{ name: 'data-props', value: 'invalid json{' }]
+      getAttributeNames: () => ['data-props'],
+      getAttribute: () => 'invalid json{'
     }
     const newNode = {}
 
