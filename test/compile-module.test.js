@@ -175,7 +175,7 @@ describe('precompiled templates', () => {
   test('the module carries the render function, not the template source', () => {
     const code = compile(valid);
     expect(code).toContain('__fez_component_0.FEZ_TEMPLATE = { render: function () {');
-    expect(code).toContain('slotUnwrap: false, slotLive: false };\n}');
+    expect(code).toContain('slotUnwrap: false, slotLive: false, directives: [] };\n}');
     expect(code).not.toContain('HTML = ');
     expect(code).not.toMatch(/\bwith \(|new Function/);
   });
@@ -187,6 +187,21 @@ describe('precompiled templates', () => {
     expect(flags('<slot unwrap />')).toEqual(['true', 'false']);
     expect(flags('<slot aria-live="polite" data-rebuild="1" />')).toEqual(['false', 'true']);
     expect(flags('<p>no slot</p>')).toEqual(['false', 'false']);
+  });
+
+  test('lists the post-render directives a template can produce, null when markup comes from outside', () => {
+    const directives = (html) => precompileTemplate(html, { name: 'ui-test' }).directives;
+    expect(directives('<p>{state.n}</p>')).toEqual([]);
+    expect(
+      directives('<input fez:this="field" disabled="{state.busy}" /><b onclick={() => go()}>x</b>'),
+    ).toEqual(['fez-this', 'fez-on', 'boolean']);
+    expect(directives('<ul fez:animate="flip"><li fez:in="fade">x</li></ul>')).toEqual([
+      'fez-animate',
+      'fez-in',
+    ]);
+    // slot content and raw HTML can carry directives the template does not show
+    expect(directives('<div><slot /></div>')).toBeNull();
+    expect(directives('<div>{@html state.body}</div>')).toBeNull();
   });
 
   test('module names resolve lexically, inside the script block', () => {

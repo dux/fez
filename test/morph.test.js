@@ -844,6 +844,43 @@ describe("nested morphing", () => {
 // DOM node identity preservation (proves nodes are reused, not recreated)
 // ---------------------------------------------------------------------------
 
+describe("keyed siblings that kept their order", () => {
+  function morphKeyed(oldHtml, newHtml) {
+    const container = document.createElement("div");
+    container.innerHTML = oldHtml;
+    document.body.appendChild(container);
+    const before = [...container.children];
+    const newNode = document.createElement("div");
+    newNode.innerHTML = newHtml;
+    nodeMorph(container, newNode);
+    const after = [...container.children];
+    const html = container.innerHTML;
+    container.remove();
+    return { before, after, html };
+  }
+
+  test("keep their nodes and take the new attributes, text and children", () => {
+    const { before, after, html } = morphKeyed(
+      '<p key="a" class="x">one</p>text<p key="b">two<i>i</i></p>',
+      '<p key="a" class="y">ONE</p>TEXT<p key="b">two<b>b</b></p>',
+    );
+    expect(after[0]).toBe(before[0]);
+    expect(after[1]).toBe(before[1]);
+    expect(html).toBe('<p key="a" class="y">ONE</p>TEXT<p key="b">two<b>b</b></p>');
+  });
+
+  test("a changed order or key still matches by key", () => {
+    const swapped = morphKeyed('<p key="a">a</p><p key="b">b</p>', '<p key="b">b</p><p key="a">a</p>');
+    expect(swapped.after[0]).toBe(swapped.before[1]);
+    expect(swapped.after[1]).toBe(swapped.before[0]);
+
+    const replaced = morphKeyed('<p key="a">a</p><p key="b">b</p>', '<p key="a">a</p><p key="c">c</p>');
+    expect(replaced.after[0]).toBe(replaced.before[0]);
+    expect(replaced.after[1]).not.toBe(replaced.before[1]);
+    expect(replaced.html).toBe('<p key="a">a</p><p key="c">c</p>');
+  });
+});
+
 describe("node identity preservation", () => {
   test("preserves child element identity when content is unchanged", () => {
     const container = document.createElement("div");

@@ -235,6 +235,50 @@ function diffChildren(target, newParent, opts) {
     return;
   }
 
+  applyMatches(
+    target,
+    orderedMatches(oldChildren, newChildren, opts) ||
+      matchChildren(target, oldChildren, newChildren, opts),
+    opts,
+  );
+}
+
+/**
+ * Fast path: siblings that kept their keys and their order (a compiled
+ * template's children carry internal keys) pair up one to one, without the key
+ * maps and soft-match scoring. Unkeyed elements, a key change or a different
+ * node type anywhere fall back to matchChildren.
+ */
+function orderedMatches(oldChildren, newChildren, opts) {
+  if (oldChildren.length !== newChildren.length) {
+    return null;
+  }
+  const matches = [];
+  for (let i = 0; i < newChildren.length; i++) {
+    const oldChild = oldChildren[i];
+    const newChild = newChildren[i];
+    if (oldChild.nodeType !== newChild.nodeType) {
+      return null;
+    }
+    if (oldChild.nodeType !== 1) {
+      matches.push({ old: oldChild, new: newChild, preserve: false });
+      continue;
+    }
+    const desc = describeOld(oldChild, opts);
+    const key = describeNewKey(newChild, opts);
+    if (!desc || !key || (desc.key !== key && !desc.aliases?.includes(key))) {
+      return null;
+    }
+    matches.push({ old: oldChild, new: newChild, preserve: !!desc.preserve });
+  }
+  return matches;
+}
+
+/**
+ * Pair every new child with an old one by key, then by similarity, and remove
+ * the old children nothing claimed. Returns the matches in new-child order.
+ */
+function matchChildren(target, oldChildren, newChildren, opts) {
   // Build key map for old children.
   // A node may register under multiple keys (primary + aliases).
   const oldByKey = new Map();
@@ -369,7 +413,14 @@ function diffChildren(target, newParent, opts) {
     }
   }
 
-  // Phase 3: Apply matches in order (morph + position)
+  return matches;
+}
+
+/**
+ * Phase 3: apply the matches in order (morph + position); a match without an
+ * old node is inserted.
+ */
+function applyMatches(target, matches, opts) {
   let cursor = nextLive(target.firstChild);
 
   for (const match of matches) {

@@ -22,6 +22,8 @@ afterAll(() => {
 
 function mount(html) {
   const fez = new FezBase();
+  // a runtime-compiled class: no directive list, every scan runs
+  fez.class = {};
   fez.root = document.createElement("div");
   fez.root.innerHTML = html;
   for (const el of fez.root.querySelectorAll("[data-ref]")) {

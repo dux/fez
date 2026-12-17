@@ -13,6 +13,7 @@ import { parseExpressionAt } from 'acorn';
 import closeCustomTags from './close-custom-tags.js';
 import { compileTemplateLiteral } from './template-compiler.js';
 import { normalizeTemplateText, slotTemplate } from './template.js';
+import { BOOLEAN_ATTRS } from './attrs.js';
 
 // always on a component, so read straight off it
 const OWN = new Set(['state', 'props', 'globalState', 'UID', 'fezGlobals']);
@@ -48,8 +49,9 @@ const GLOBALS = new Set([
  * so they resolve lexically, after template locals and the names every
  * component has (`state`, `props`, ...), before component members and globals.
  *
- * @returns {{ code: string, slotUnwrap: boolean, slotLive: boolean, names: Set<string>, moduleUses: Set<string> }}
- *   `names`: every free name the template reads; `moduleUses`: those that are module names
+ * @returns {{ code: string, slotUnwrap: boolean, slotLive: boolean, directives: string[] | null, names: Set<string>, moduleUses: Set<string> }}
+ *   `names`: every free name the template reads; `moduleUses`: those that are module names;
+ *   `directives`: see templateDirectives
  */
 export function precompileTemplate(html, { name, moduleNames } = {}) {
   const slot = slotTemplate(closeCustomTags(html.trim()));
@@ -59,7 +61,44 @@ export function precompileTemplate(html, { name, moduleNames } = {}) {
     `function () {\nconst fez = this;\nreturn \`${literal}\`;\n}`,
     moduleNames,
   );
-  return { ...rewritten, slotUnwrap: slot.slotUnwrap, slotLive: slot.slotLive };
+  return {
+    ...rewritten,
+    slotUnwrap: slot.slotUnwrap,
+    slotLive: slot.slotLive,
+    directives: templateDirectives(html, text, literal),
+  };
+}
+
+// Attributes fezRenderPostProcess acts on; 'boolean' stands for the quoted
+// boolean attributes it normalizes
+const DIRECTIVES = [
+  'fez-this',
+  'fez-use',
+  'fez-class',
+  'fez-animate',
+  'fez-transition',
+  'fez-in',
+  'fez-out',
+  'fez-bind',
+  'fez-on',
+];
+
+/**
+ * The directives the template can put on its own nodes, so the runtime skips
+ * the post-render scans it cannot need (connect.js: klass.fezDirectives).
+ * Read from the compiled literal: a name that only appears in text counts too,
+ * which costs a scan, never a missed one. null, scan everything, when markup
+ * can come from outside the template: {@html} and slot content.
+ */
+function templateDirectives(html, text, literal) {
+  if (/<slot\b/.test(html) || /\{@html\b/.test(text)) {
+    return null;
+  }
+  const found = DIRECTIVES.filter((directive) => literal.includes(directive));
+  if ([...BOOLEAN_ATTRS].some((attr) => new RegExp(`\\b${attr}\\b`, 'i').test(literal))) {
+    found.push('boolean');
+  }
+  return found;
 }
 
 /**

@@ -181,7 +181,7 @@ export function compileFileToModule(filePath, source, options = {}) {
     // both declare `const helper`; the template sits in it, so it sees the
     // script's module-level names
     const template = unit.template
-      ? `${varName}.FEZ_TEMPLATE = { render: ${unit.template.code}, slotUnwrap: ${unit.template.slotUnwrap}, slotLive: ${unit.template.slotLive} };\n`
+      ? `${varName}.FEZ_TEMPLATE = { render: ${unit.template.code}, slotUnwrap: ${unit.template.slotUnwrap}, slotLive: ${unit.template.slotLive}, directives: ${JSON.stringify(unit.template.directives)} };\n`
       : '';
     const statics = [
       unit.css && `${varName}.CSS = ${JSON.stringify(unit.css)};`,

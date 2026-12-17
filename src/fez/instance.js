@@ -1086,32 +1086,33 @@ export default class FezBase {
       return;
     }
 
-    // Only a string render leaves a hash. Empty output or nodes clear it, so
+    // Only a string render is remembered. Empty output or nodes clear it, so
     // the next string render morphs even when it equals the one before them
     // (an {#if} closed and opened on the same content).
-    let newHash = null;
+    let html = null;
     if (renderedTpl) {
       if (renderedTpl instanceof DocumentFragment || renderedTpl instanceof Node) {
         newNode.appendChild(renderedTpl);
       } else {
-        const parsedHtml = this.fezParseHtml(renderedTpl);
+        html = this.fezParseHtml(renderedTpl);
 
         // Hash-skip: identical template output means nothing to morph, unless
         // a :attr slot now holds a different object - the HTML only carries
         // the slot key, so preserved children need the morph to receive the
-        // new props and re-render.
-        newHash = Fez.util.fnv1(parsedHtml);
-        if (newHash === this._fezHash && !this.fezGlobals.valuesChanged) {
+        // new props and re-render. The previous string is kept and compared
+        // directly: a changed render stops at its first different character,
+        // an unchanged one costs no more than hashing it would.
+        if (html === this._fezHtml && !this.fezGlobals.valuesChanged) {
           this.fezGlobals.commitRender();
           this.afterRender();
           return;
         }
 
-        newNode.innerHTML = parsedHtml;
+        newNode.innerHTML = html;
         this.fezPromoteInternalKeys(newNode);
       }
     }
-    this._fezHash = newHash;
+    this._fezHtml = html;
 
     this.fezKeepNode(newNode);
 
@@ -1172,6 +1173,11 @@ export default class FezBase {
    */
   fezSaveInputValues() {
     const saved = new Map();
+    // only fez:this and fez:bind mark inputs for preservation
+    const directives = this.class.fezDirectives;
+    if (directives && !directives.has('fez-this') && !directives.has('fez-bind')) {
+      return saved;
+    }
     for (const el of this.fezOwnInputs()) {
       // a file input keeps its files across the morph and cannot be assigned
       // by id first: one fez:this name repeats on every row of a loop
@@ -1231,7 +1237,13 @@ export default class FezBase {
     // A live slot holds the parent's markup: its fez:this refs, actions and
     // classes are the parent's, which takes them in its own post-process.
     const liveSlot = this.class.fezSlotLive ? this.fezOwnSlot() : null;
+    // a precompiled template lists the directives it can produce: the scans
+    // for the others are skipped (null: scan for all)
+    const directives = this.class.fezDirectives;
     const fetchAttr = (name, func) => {
+      if (directives && !directives.has(name)) {
+        return;
+      }
       this.root.querySelectorAll(`*[${name}]`).forEach((n) => {
         if (liveSlot?.contains(n)) {
           return;
@@ -1248,7 +1260,9 @@ export default class FezBase {
     // rewritePrecompiledHandlers in lib/template-compiler.js). The attribute
     // stays, the differ keeps it current, and one listener per node and event
     // looks the handler up when the event fires.
-    this.root.querySelectorAll('[fez-on]').forEach(bindFezOn);
+    if (!directives || directives.has('fez-on')) {
+      this.root.querySelectorAll('[fez-on]').forEach(bindFezOn);
+    }
 
     // fez-this="button" -> this.state.button = node. Written to the raw object:
     // a ref is re-assigned on every render and must not fire onStateChange or
@@ -1373,6 +1387,9 @@ export default class FezBase {
     });
 
     // A quoted value (disabled="{state.busy}") arrives as text: "false" turns the attribute off
+    if (directives && !directives.has('boolean')) {
+      return;
+    }
     this.root.querySelectorAll(BOOLEAN_ATTR_SELECTOR).forEach((n) => {
       for (const attr of BOOLEAN_ATTRS) {
         if (!n.hasAttribute(attr)) {

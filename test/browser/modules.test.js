@@ -43,13 +43,35 @@ const component = compileFileToModule(
 <p class="out">{#await state.user}loading{:then user}{user}{:catch error}{error.name}{/await}</p>`,
 );
 
+// a parent whose template has no fez:this, around a child whose template has
+// one: each component scans only for the directives its own template produces
+const flags = compileFileToModule(
+  'x-flags.fez',
+  `<xmp fez="x-flags">
+<script>
+  class {
+    init() { this.state.off = false }
+  }
+</script>
+<button class="quoted" disabled="{state.off}">b</button><x-flag-child></x-flag-child>
+</xmp>
+<xmp fez="x-flag-child">
+<script>
+  class {}
+</script>
+<i class="ref" fez:this="ref">c</i>
+</xmp>`,
+);
+
 const PAGE = `<!DOCTYPE html>
 <html><head><title>modules</title></head>
 <body>
   <x-lean></x-lean>
+  <x-flags></x-flags>
   <script type="module">
     import 'https://fez.test/modules/core.js';
     import 'https://fez.test/x-lean.js';
+    import 'https://fez.test/x-flags.js';
   </script>
 </body></html>`;
 
@@ -74,7 +96,9 @@ async function createPage() {
     const body =
       pathname === '/x-lean.js'
         ? component
-        : readFileSync(join(MODULES, pathname.replace('/modules/', '')), 'utf-8');
+        : pathname === '/x-flags.js'
+          ? flags
+          : readFileSync(join(MODULES, pathname.replace('/modules/', '')), 'utf-8');
     return route.fulfill({ contentType: 'text/javascript', body });
   });
   await page.goto('https://fez.test/');
@@ -98,6 +122,20 @@ test('core runs precompiled components without the addons', async () => {
     expect(result.missing).toEqual(Array(5).fill('undefined'));
     expect(result.errors).toHaveLength(1);
     expect(result.errors[0]).toContain('Fez.compile needs the runtime compiler');
+  } finally {
+    await page._context.close();
+  }
+});
+
+test('precompiled templates skip only the directive scans they cannot need', async () => {
+  const page = await createPage();
+  try {
+    const result = await page.evaluate(() => ({
+      directives: [...Fez.index['x-flags'].class.fezDirectives],
+      disabled: document.querySelector('.quoted').hasAttribute('disabled'),
+      ref: Fez('x-flag-child').state.ref?.className,
+    }));
+    expect(result).toEqual({ directives: ['boolean'], disabled: false, ref: 'ref' });
   } finally {
     await page._context.close();
   }

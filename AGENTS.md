@@ -1404,7 +1404,7 @@ Caveats:
   }
   ```
 
-- **Design toggleable views so close and open render visibly different HTML.** `fezRender` skips the morph when the new HTML hashes to the same value as the previous render (`src/fez/instance.js`, hash-skip), and rAF-batched state writes can collapse a `close()` + `open(sameThing)` pair into a single render whose output matches the last one - morph skipped, DOM stale. Use a `state.open` boolean + a stable root with `class:hidden={!state.open}` and `{#if state.open}` gating the body, so the closed render is `<div class="overlay hidden"></div>` and the open render emits the full subtree. **Do NOT** poke private fields like `this._fezHash = null` to force a morph, and **do NOT** sprinkle `data-tick={state.counter}` to force unique hashes - both are workarounds for a state design that doesn't differ enough.
+- **Design toggleable views so close and open render visibly different HTML.** `fezRender` skips the morph when the new HTML is identical to the previous render's (`src/fez/instance.js`, hash-skip), and rAF-batched state writes can collapse a `close()` + `open(sameThing)` pair into a single render whose output matches the last one - morph skipped, DOM stale. Use a `state.open` boolean + a stable root with `class:hidden={!state.open}` and `{#if state.open}` gating the body, so the closed render is `<div class="overlay hidden"></div>` and the open render emits the full subtree. **Do NOT** poke private fields like `this._fezHtml = null` to force a morph, and **do NOT** sprinkle `data-tick={state.counter}` to force unique output - both are workarounds for a state design that doesn't differ enough.
 
   ```html
   <!-- CORRECT - close vs open differ in class AND inner content -->

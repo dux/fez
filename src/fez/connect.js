@@ -61,6 +61,8 @@ export default function connect(name, klass) {
     // the bundler plugin compiled the template into the module (no eval)
     klass.fezSlotUnwrap = precompiled.slotUnwrap;
     klass.fezSlotLive = precompiled.slotLive;
+    // the post-render directives the template can produce; null scans for all
+    klass.fezDirectives = precompiled.directives ? new Set(precompiled.directives) : null;
     klass.fezHtmlFunc = wrapRender((ctx) => precompiled.render.call(ctx), { name });
   } else if (klass.html) {
     // a string template needs the runtime compiler (addons/compiler.js); the
