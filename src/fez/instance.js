@@ -845,7 +845,7 @@ export default class FezBase {
    * The promise lands in this.state[key] for {#await state.user}. fn starts
    * (in a microtask) now and again whenever deps() (an array, compared with
    * Object.is) changes; a
-   * rerun and destroy abort the previous signal. Returns { run, abort }.
+   * rerun and destroy abort the previous signal. Returns { run, abort, complete }.
    * Without a key (this.task(fn, deps)) nothing lands in state: fn writes its
    * own results, checking signal.aborted after each await (latest run wins).
    */
@@ -870,9 +870,25 @@ export default class FezBase {
     if (this._fezRendered && !this._isRendering) {
       this.fezScheduleRender();
     }
+    // settles with the latest run: a rerun started while waiting is followed
+    const complete = () => {
+      const p = t.promise;
+      return p.then(
+        (value) => (t.promise === p ? value : complete()),
+        (error) => {
+          if (t.promise !== p) {
+            return complete();
+          }
+          throw error;
+        },
+      );
+    };
     return {
       run: () => (tasks.get(key) === t ? this._fezTaskRun(key, t, t.deps?.() || []) : t.promise),
       abort: () => t.controller?.abort(),
+      get complete() {
+        return complete();
+      },
     };
   }
 

@@ -795,7 +795,7 @@ It runs once at creation, then again whenever `deps()` returns an array that dif
 A rerun aborts the previous signal first (unless that run already settled), and destroy aborts the current one.
 A superseded or aborted run is never reported.
 A rejection of a key the template does not read goes to `Fez.onError('task', ...)`; a rendered key is handled by `{#await}` (`{:catch}`).
-It returns `{ run(), abort() }`: `run()` reruns now with fresh deps and returns the new promise, `abort()` aborts the current signal.
+It returns `{ run(), abort(), complete }`: `run()` reruns now with fresh deps and returns the new promise, `abort()` aborts the current signal, and `complete` is a promise that settles with the latest run, following a rerun started while waiting (`await this.tick(); await this.state.loader.complete` after a prop change waits for the data of the new props).
 A second `task()` with the same key replaces the first.
 
 Without a key, `this.task(fn, deps)` writes nothing to state: `fn` writes its own results and checks `signal.aborted` after each `await`, so the latest run wins and a reload keeps the current DOM (no `{#await}` pending flash).

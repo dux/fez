@@ -41,6 +41,11 @@ interface FezTask<T = any> {
   run(): Promise<T>;
   /** Abort the current run's signal */
   abort(): void;
+  /**
+   * Settles with the latest run: resolves with its value, rejects with its
+   * error; a rerun started while waiting (deps change, run()) is followed
+   */
+  readonly complete: Promise<T>;
 }
 
 interface FezProgress {

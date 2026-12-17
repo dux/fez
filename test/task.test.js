@@ -323,6 +323,36 @@ describe("this.task()", () => {
     expect(errors[0].message).toContain("down");
   });
 
+  test("complete follows a rerun started while waiting and settles with the latest run", async () => {
+    fez = make({ rendered: [] });
+    const { calls, fn } = loader();
+    let n = 1;
+    const ctl = fez.task(fn, () => [n]);
+    await tick();
+    const waiting = ctl.complete;
+    n = 2;
+    ctl.run();
+    await tick();
+    calls[0].resolve("old");
+    await tick();
+    let done = false;
+    waiting.then(() => (done = true));
+    await tick();
+    expect(done).toBe(false);
+    calls[1].resolve("new");
+    expect(await waiting).toBe("new");
+  });
+
+  test("complete rejects with the latest run's error", async () => {
+    fez = make({ rendered: [] });
+    const { calls, fn } = loader();
+    const ctl = fez.task("user", fn);
+    await tick();
+    const waiting = ctl.complete;
+    calls[0].reject(new Error("down"));
+    await expect(waiting).rejects.toThrow("down");
+  });
+
   test("creating a task after the first render schedules one render", () => {
     fez = make();
     mount(fez);

@@ -934,7 +934,8 @@ class {
 - `deps()` is evaluated in the render pass, so its `this.props.x` / `this.state.x` / `globalState` reads are tracked like template reads: a write to a key read only there still reruns the task.
 - A rerun aborts the previous run's signal (unless it already settled), and destroy aborts the current one; a superseded or aborted run never lands and is never reported.
 - A rejection is shown by `{:catch}`; when the template does not read the key it goes to `Fez.onError('task', ...)`.
-- It returns `{ run(), abort() }`: `run()` reruns now and returns the new promise, `abort()` aborts the current run. A second `task()` with the same key replaces the first.
+- It returns `{ run(), abort(), complete }`: `run()` reruns now and returns the new promise, `abort()` aborts the current run. A second `task()` with the same key replaces the first.
+- `complete` settles with the latest run (its value or error) and follows a rerun started while waiting. After a prop change, `await this.tick()` first: deps are checked in the render.
 
 Without a key, `this.task(fn, deps)` writes nothing to state; `fn` writes its own results and checks `signal.aborted` after each `await`, so the latest run wins and a reload keeps the current DOM instead of showing a pending state.
 Use it for data the component edits or derives after loading, and keep the runner to reload after an edit:
