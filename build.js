@@ -6,8 +6,8 @@
 // npx esbuild $(npx glob-cli 'src/*.js') --outdir=public --bundle --watch --sourcemap
 
 import { execSync } from "node:child_process";
-import { mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
-import { basename, join } from "node:path";
+import { mkdirSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { join, relative } from "node:path";
 import * as esbuild from 'esbuild'
 
 const { version } = JSON.parse(readFileSync('./package.json', 'utf8'))
@@ -47,11 +47,12 @@ console.log(opts)
 // dist/fez.esm.js, and removing the folder ends that watch.
 mkdirSync(opts.outdir, { recursive: true })
 
+// paths relative to outdir, for the stale file cleanup
 const written = new Set()
 const build = async (extra = {}) => {
   const result = await esbuild.build({ ...opts, ...extra, metafile: true })
   for (const file of Object.keys(result.metafile.outputs)) {
-    written.add(basename(file))
+    written.add(relative(opts.outdir, file))
   }
 }
 
@@ -83,22 +84,44 @@ else if (kind === 'b') {
     format: 'cjs',
     outExtension: { '.js': '.cjs' }
   })
-  // Content-Security-Policy build (import 'fez/csp'): lib/evaluate.js swapped
-  // for evaluate-csp.js, so it holds no new Function; components must come
-  // precompiled from the bundler plugin
+  // Content-Security-Policy build (import 'fez/csp'): every addon but the
+  // runtime compiler, lib/evaluate.js swapped for evaluate-csp.js, so it holds
+  // no new Function; components must come precompiled from the bundler plugin
+  const csp = { fez: './src/fez-csp.js' }
   await build({
+    entryPoints: csp,
     format: 'esm',
     entryNames: '[name].csp.esm',
     plugins: [cspEvaluate]
   })
   await build({
+    entryPoints: csp,
     format: 'esm',
     entryNames: '[name].csp.esm.min',
     minify: true,
     plugins: [cspEvaluate]
   })
-  for (const file of readdirSync(opts.outdir)) {
-    if (!written.has(file)) rmSync(join(opts.outdir, file), { recursive: true })
+  // Core and addons as ES modules sharing one runtime chunk, for bundled apps
+  // with precompiled components (import '@dinoreic/fez/core', '.../pjax', ...)
+  await build({
+    entryPoints: {
+      core: './src/fez-core.js',
+      compiler: './src/fez/addons/compiler.js',
+      pjax: './src/fez/addons/pjax.js',
+      dollar: './src/fez/addons/dollar.js',
+      dev: './src/fez/addons/dev.js',
+    },
+    outdir: join(opts.outdir, 'modules'),
+    format: 'esm',
+    splitting: true,
+    chunkNames: 'chunk-[hash]',
+  })
+  for (const file of readdirSync(opts.outdir, { recursive: true })) {
+    const path = join(opts.outdir, file)
+    const stale = statSync(path).isDirectory()
+      ? ![...written].some((w) => w.startsWith(`${file}/`))
+      : !written.has(file)
+    if (stale) rmSync(path, { recursive: true, force: true })
   }
 }
 else {

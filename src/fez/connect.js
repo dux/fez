@@ -12,11 +12,8 @@
  * 3. connectNode() - creates instance, renders, calls lifecycle
  */
 
-import createTemplate, { slotTemplate } from './lib/template.js';
-import { wrapRender } from './lib/template-compiler.js';
-import closeCustomTags from './lib/close-custom-tags.js';
+import { wrapRender } from './lib/render-wrap.js';
 import FezBase from './instance.js';
-import { $ } from './lib/dollar.js';
 import { markSlotContent, slotOwner } from './lib/slot-owner.js';
 
 // =============================================================================
@@ -66,15 +63,9 @@ export default function connect(name, klass) {
     klass.fezSlotLive = precompiled.slotLive;
     klass.fezHtmlFunc = wrapRender((ctx) => precompiled.render.call(ctx), { name });
   } else if (klass.html) {
-    const slot = slotTemplate(klass.html);
-    klass.fezSlotUnwrap = slot.slotUnwrap;
-    klass.fezSlotLive = slot.slotLive;
-    klass.html = slot.html;
-    // compiled on first render: a component that never mounts never evaluates
-    // code (the CSP build cannot, see lib/evaluate.js)
-    let render;
-    klass.fezHtmlFunc = (ctx) =>
-      (render ||= createTemplate(klass.html, { name, scope: klass.FEZ_SCOPE }))(ctx);
+    // a string template needs the runtime compiler (addons/compiler.js); the
+    // core build only reports it
+    Object.assign(klass, Fez._.htmlTemplate(klass.html, { name, scope: klass.FEZ_SCOPE }));
   }
 
   // Register CSS. Scoped block gets the component name so :fez resolves;
@@ -123,9 +114,6 @@ export default function connect(name, klass) {
 function ensureFezBase(Fez, name, klass) {
   // Already a FezBase subclass
   if (klass.prototype instanceof FezBase) {
-    if (klass.html) {
-      klass.html = closeCustomTags(klass.html);
-    }
     if (klass.PROPS) {
       Fez.index.ensure(name).props = klass.PROPS;
     }
@@ -201,7 +189,7 @@ function ensureFezBase(Fez, name, klass) {
   // Handle HTML (can be string or function)
   if (instance.HTML) {
     const html = typeof instance.HTML === 'function' ? instance.HTML() : instance.HTML;
-    newKlass.html = closeCustomTags(html);
+    newKlass.html = html;
   }
 
   // Handle META (generic metadata object)
@@ -303,8 +291,6 @@ function connectNode(name, node) {
   if (klass.GLOBAL) {
     window[klass.GLOBAL] = fez;
   }
-
-  fez.$root = $(newNode);
 
   if (fez.props.id) {
     newNode.setAttribute('id', fez.props.id);

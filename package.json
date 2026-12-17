@@ -20,6 +20,14 @@
       "types": "./fez.d.ts",
       "default": "./dist/fez.csp.esm.js"
     },
+    "./core": {
+      "types": "./fez.d.ts",
+      "default": "./dist/modules/core.js"
+    },
+    "./compiler": "./dist/modules/compiler.js",
+    "./pjax": "./dist/modules/pjax.js",
+    "./dollar": "./dist/modules/dollar.js",
+    "./dev": "./dist/modules/dev.js",
     "./plugin": "./src/fez/plugin.js",
     "./dist/*": "./dist/*",
     "./package.json": "./package.json"

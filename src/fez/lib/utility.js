@@ -40,7 +40,7 @@ export default (Fez) => {
 
   // Nonce of the page's Content-Security-Policy ('' without one), for the
   // scripts fez inserts. Browsers hide the nonce attribute once the page is
-  // loaded, the nonce property keeps it: src/fez.js reads it from the script
+  // loaded, the nonce property keeps it: src/fez-core.js reads it from the script
   // that loaded fez, else any nonced script on the page.
   Fez.nonce = () => {
     if (Fez._.nonce === undefined && typeof document !== 'undefined') {

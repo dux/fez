@@ -1,5 +1,5 @@
-// Pjax boot, called from fez.js for the primary fez copy only (the fez dist
-// IIFE can be inlined into several bundles on one page - see src/fez.js).
+// Pjax boot, called from addons/pjax.js for the primary fez copy only (the fez dist
+// IIFE can be inlined into several bundles on one page - see src/fez-core.js).
 //
 // Fez.pjax and the Fez.load / Fez.refresh / URL state shortcuts are always
 // exposed, but the navigation handlers (link hijack, popstate, data-pjax forms)

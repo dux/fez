@@ -14,6 +14,7 @@
  */
 
 import createTemplateCompiler from './template-compiler.js';
+import closeCustomTags from './close-custom-tags.js';
 
 // Template cache
 const cache = new Map();
@@ -73,6 +74,24 @@ export function slotTemplate(html) {
     html: html
       .replace(/<slot(\s[^>]*)?>/, '<div class="fez-slot" fez-keep="default-slot"$1>')
       .replace('</slot>', '</div>'),
+  };
+}
+
+/**
+ * A component's string HTML template as the class fields connect.js sets: the
+ * slot mode and a render function compiled on first render, so a component
+ * that never mounts never evaluates code (the CSP build cannot, see evaluate.js).
+ *
+ * @param {string} html - Template source
+ * @param {Object} opts - createTemplate options ({ name, scope })
+ */
+export function htmlTemplate(html, opts) {
+  const slot = slotTemplate(closeCustomTags(html));
+  let render;
+  return {
+    fezSlotUnwrap: slot.slotUnwrap,
+    fezSlotLive: slot.slotLive,
+    fezHtmlFunc: (ctx) => (render ||= createTemplate(slot.html, opts))(ctx),
   };
 }
 

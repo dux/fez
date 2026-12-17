@@ -20,14 +20,9 @@
 import { injectCss, extractCss, cssHash } from './utils/css_inject.js';
 import flattenCss from './utils/flatten_css.js';
 import attachMorph from './lib/fez-morph.js';
-import objectDump from './utils/dump.js';
-import highlightAll from './utils/highlight_all.js';
 import connect from './connect.js';
-import compile from './compile.js';
-import { stripGeneratedNotice } from './lib/source-parser.js';
 import { WINDOW_EVENTS } from './instance.js';
 import state from './lib/global-state.js';
-import createTemplate from './lib/template.js';
 import { subscribe, publish } from './lib/pubsub.js';
 import { transitions, animateSize } from './lib/transitions.js';
 import fezLocalStorage from './lib/localstorage.js';
@@ -321,23 +316,33 @@ Fez.onError = (kind, message, context) => {
 // =============================================================================
 
 import addUtilities from './lib/utility.js';
-import attachDollar from './lib/dollar.js';
-import attachUrl from './lib/url.js';
 import cssMixin from './utils/css_mixin.js';
 
 addUtilities(Fez);
-attachDollar(Fez);
-attachUrl(Fez);
 cssMixin(Fez);
 
-Fez.compile = compile;
 Fez.state = state;
-Fez.dev = { dump: objectDump, highlightAll };
 Fez.util.animateSize = animateSize;
 
-Fez._.stripGeneratedNotice = stripGeneratedNotice;
 Fez._.fezAwait = fezAwait;
-Fez._.createTemplate = createTemplate;
+
+// Runtime compiling (Fez.compile, string templates, <fez-inline>) is the
+// compiler addon (addons/compiler.js, in the full build). Without it these
+// report what needs it; precompiled components (bundler plugin) never call them.
+const needsCompiler = (what) =>
+  Fez.onError(
+    'compile',
+    `${what} needs the runtime compiler: import '@dinoreic/fez/compiler' or precompile it with the bundler plugin`,
+  );
+Fez.compile = () => needsCompiler('Fez.compile');
+Fez._.createTemplate = () => {
+  needsCompiler('A string template');
+  return () => '';
+};
+Fez._.htmlTemplate = (html, { name }) => {
+  needsCompiler(`The string template of <${name}>`);
+  return {};
+};
 
 /** Counter for unique instance IDs */
 Fez._.instanceCount = 0;

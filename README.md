@@ -916,6 +916,25 @@ class {
 - Inside `{#each}` every row has its own await state, so `{#each state.jobs as job}{#await job.result}...{/await}{/each}` works
 - When a new promise replaces the old one, the old one is ignored if it settles later
 
+### Async tasks: `this.task()`
+
+`this.task(key, fn, deps)` ties async work to its dependencies and assigns the promise to `this.state[key]`, so `{#await}` shows it:
+
+```js
+class {
+  init() {
+    this.task('user', ([id], { signal }) => fetch(`/api/users/${id}`, { signal }).then(r => r.json()), () => [this.props.id])
+  }
+}
+// {#await state.user}<p>Loading</p>{:then user}<b>{user.name}</b>{:catch error}<p>{error.message}</p>{/await}
+```
+
+- `fn(args, { signal })` runs at creation, then whenever `deps()` returns an array that differs element-wise (`Object.is`); without `deps` it runs once.
+- `deps()` is evaluated in the render pass, so its `this.props.x` / `this.state.x` / `globalState` reads are tracked like template reads: a write to a key read only there still reruns the task.
+- A rerun aborts the previous run's signal (unless it already settled), and destroy aborts the current one; a superseded or aborted run never lands and is never reported.
+- A rejection is shown by `{:catch}`; when the template does not read the key it goes to `Fez.onError('task', ...)`.
+- It returns `{ run(), abort() }`: `run()` reruns now and returns the new promise, `abort()` aborts the current run. A second `task()` with the same key replaces the first.
+
 ### Arrow Function Event Handlers
 
 Use arrow functions for clean event handling with automatic loop variable interpolation.
@@ -1880,8 +1899,32 @@ for a page that inlines fez into a plain `<script>` (`import fezJS from '@dinore
 - `import Fez, { FezBase } from '@dinoreic/fez'` loads the runtime as a module (ESM, or CJS through `require`); the first copy on a page sets `window.Fez` and `window.FezBase` and loads the built-in components.
 - The module is importable under Node/SSR without a DOM, where it only exports `Fez` and `FezBase`.
 - `@dinoreic/fez/csp` is the Content-Security-Policy build (see below).
+- `@dinoreic/fez/core` and its addons are the lean runtime (see below).
 - `@dinoreic/fez/plugin` also exports the plugin as the named export `createFezPlugin`.
 - `unpkg` / `jsdelivr` serve `dist/fez.min.js`.
+
+### Lean runtime: core and addons
+
+When every component comes precompiled from the plugin, load the core runtime and only the addons the app uses:
+
+```js
+import '@dinoreic/fez/core' // components, state, morph, CSS, transitions, Fez.req
+import '@dinoreic/fez/pjax' // only if the app uses it
+import './components/ui-button.fez'
+```
+
+| Module | Adds |
+| --- | --- |
+| `@dinoreic/fez/compiler` | `Fez.compile`, `<script fez>` / `<xmp fez>` / `<template fez>`, `Fez.head({ fez })`, string `HTML` templates, `<fez-inline>`, `<fez-demo>`, `<fez-demo-nav>` |
+| `@dinoreic/fez/pjax` | `Fez.pjax`, `Fez.load`, `Fez.refresh`, `Fez.runScripts`, `Fez.url` |
+| `@dinoreic/fez/dollar` | `Fez.$`, `this.$root` |
+| `@dinoreic/fez/dev` | `Fez.dev.dump`, `Fez.dev.highlightAll`, `window.LOG` |
+
+- The core is about 70 KB minified (25 KB gzipped); the full build is about 164 KB (57 KB gzipped).
+- The core keeps `<fez-component>`, `<fez-include>` and `<fez-if>`.
+  Without the compiler addon, `Fez.compile`, a fez definition on the page and a string `HTML` template report `<what> needs the runtime compiler` through `Fez.onError('compile', ...)`.
+- Import the core before its addons, and the addons before the components that need them; all modules share one runtime chunk (`dist/modules/`).
+- `@dinoreic/fez` is the core with every addon.
 
 ## TypeScript
 
@@ -1922,7 +1965,8 @@ runtime cannot transpile TypeScript.
 
 ## Content-Security-Policy build
 
-For a page whose Content-Security-Policy has no `'unsafe-eval'` / `'unsafe-inline'`, import the CSP build and precompile every component with the bundler plugin:
+For a page whose Content-Security-Policy has no `'unsafe-eval'` / `'unsafe-inline'`, import the CSP build and precompile every component with the bundler plugin.
+It is the core with the pjax, dollar and dev addons; the runtime compiler cannot run without `'unsafe-eval'`, so it is left out.
 
 ```js
 import '@dinoreic/fez/csp' // dist/fez.csp.esm.js (also fez.csp.esm.min.js)
@@ -1930,7 +1974,8 @@ import './components/ui-button.fez'
 ```
 
 - The CSP build never turns strings into code; anything that needs it fails with `fez CSP build: ... needs code evaluation ('unsafe-eval')` in the usual compile, template or attribute error report.
-- That covers runtime compiling (`<script fez>`, `<template fez>`, `<xmp fez>`, `Fez.compile`, a string `HTML` field), `<fez-inline>`, `<fez-if>`, `Fez.getFunction('code')` and string handler props, `:attr="expr"` on server-rendered tags, and `<demo>` scripts.
+- That covers `<fez-if>`, `Fez.getFunction('code')` and string handler props, `:attr="expr"` on server-rendered tags, and `<demo>` scripts.
+- Runtime compiling (`<script fez>`, `<template fez>`, `<xmp fez>`, `Fez.compile`, a string `HTML` field) reports `needs the runtime compiler`, and `<fez-inline>` is not registered.
 - Precompiled templates put no inline handler in the DOM: every `on<event>` becomes a closure listed in one `fez-on` attribute and bound after the render, so the DOM shows `fez-on="..."` instead of `onclick`.
 - A quoted handler still runs as a function body with `this` as the element, so `return false` cancels the default.
 - Scripts that fez inserts (`<head>` blocks, pjax response scripts) carry the page nonce, read from the script that loaded fez (`Fez.nonce()`).

@@ -3,15 +3,14 @@
  *
  * Provides lifecycle hooks, reactive state, DOM utilities, and template rendering
  *
- * `Fez` is read as the global set by src/fez.js on purpose, not imported from
+ * `Fez` is read as the global set by src/fez-core.js on purpose, not imported from
  * root.js: an import would cycle (root -> connect -> instance) and would bind
  * each inlined copy of the dist bundle to its own Fez. The global always points
  * at the primary copy, so multiple copies share one registry (see the
- * fezPrimary guard in src/fez.js).
+ * fezPrimary guard in src/fez-core.js).
  */
 
 import parseNode from './lib/n.js';
-import createTemplate from './lib/template.js';
 import evaluate from './lib/evaluate.js';
 import RenderSlots from './lib/render-slots.js';
 import { storeTargets, unwrapStore, bumpStoreVersions, storeVersion } from './lib/store-version.js';
@@ -840,6 +839,78 @@ export default class FezBase {
     return new Promise((resolve) => (this._fezTickWaiters ||= []).push(resolve));
   }
 
+  /**
+   * Async work tied to dependencies: this.task('user', ([id], { signal }) =>
+   * fetch(url(id), { signal }).then(r => r.json()), () => [this.props.id]).
+   * The promise lands in this.state[key] for {#await state.user}. fn runs now
+   * and again whenever deps() (an array, compared with Object.is) changes; a
+   * rerun and destroy abort the previous signal. Returns { run, abort }.
+   */
+  task(key, fn, deps) {
+    const tasks = (this._fezTasks ||= new Map());
+    if (tasks.size === 0) {
+      this.addOnDestroy(() => {
+        tasks.forEach((t) => t.controller?.abort());
+        tasks.clear();
+      });
+    }
+    // same key again replaces the task
+    tasks.get(key)?.controller?.abort();
+
+    const t = { fn, deps, args: null, controller: null, promise: null };
+    tasks.set(key, t);
+    this._fezTaskRun(key, t, deps?.() || []);
+    // after the first render, a render must read deps so their reads are tracked
+    if (this._fezRendered && !this._isRendering) {
+      this.fezScheduleRender();
+    }
+    return {
+      run: () => (tasks.get(key) === t ? this._fezTaskRun(key, t, t.deps?.() || []) : t.promise),
+      abort: () => t.controller?.abort(),
+    };
+  }
+
+  _fezTaskRun(key, t, args) {
+    t.controller?.abort();
+    const controller = (t.controller = new AbortController());
+    t.args = args;
+    const promise = (t.promise = new Promise((resolve) =>
+      resolve(t.fn(args, { signal: controller.signal })),
+    ));
+    // a settled run is never aborted: its signal listeners would fire for nothing
+    const settled = () => {
+      if (t.controller === controller) {
+        t.controller = null;
+      }
+    };
+    // a failure is reported for the current run only, never a superseded or
+    // aborted one, and only when the last render did not read the key
+    // ({#await} reports those itself)
+    promise.then(settled, (error) => {
+      settled();
+      if (controller.signal.aborted) {
+        return;
+      }
+      if (!this._fezReadsAll && !this._fezReads?.has(key)) {
+        this.fezError('task', `task "${key}" failed: ${error?.message || error}`, error);
+      }
+    });
+    this.state[key] = promise;
+    return promise;
+  }
+
+  // Rerun every task whose deps() changed; called inside the render pass so the
+  // deps reads are tracked like template reads.
+  fezCheckTasks() {
+    this._fezTasks?.forEach((t, key) => {
+      const args = t.deps?.() || [];
+      const old = t.args;
+      if (args.length !== old.length || args.some((v, i) => !Object.is(v, old[i]))) {
+        this._fezTaskRun(key, t, args);
+      }
+    });
+  }
+
   fezFlushTicks() {
     const waiters = this._fezTickWaiters;
     this._fezTickWaiters = null;
@@ -945,6 +1016,7 @@ export default class FezBase {
     this._fezGlobalReadsAll = false;
 
     this.beforeRender();
+    this.fezCheckTasks();
 
     const newNode = this.class.createRootNode(this.root);
 
@@ -959,7 +1031,7 @@ export default class FezBase {
       }
     } else if (typeof template === 'string') {
       const name = this.root?.tagName?.toLowerCase();
-      renderedTpl = createTemplate(template, { name })(this);
+      renderedTpl = Fez._.createTemplate(template, { name })(this);
     } else if (typeof template === 'function') {
       renderedTpl = template(this);
     }

@@ -35,6 +35,14 @@ type EvaluatedProps = Record<string, any>;
 /** Request data: plain objects are bracket-encoded (a[]=1, u[name]=x); a Blob anywhere switches to multipart */
 type FezRequestData = Record<string, unknown> | FormData | URLSearchParams | Blob | ArrayBuffer | string;
 
+/** Controller returned by `this.task()` */
+interface FezTask<T = any> {
+  /** Rerun now with freshly evaluated deps, aborting the previous run */
+  run(): Promise<T>;
+  /** Abort the current run's signal */
+  abort(): void;
+}
+
 interface FezProgress {
   loaded: number;
   /** 0 when the size is unknown */
@@ -529,6 +537,19 @@ declare abstract class FezBase {
 
   /** Resolves once the pending render reached the DOM, right away when none is pending */
   tick(): Promise<void>;
+
+  /**
+   * Async work tied to dependencies. Runs fn now and again whenever deps()
+   * changes (element-wise Object.is); the promise is assigned to
+   * this.state[key] for `{#await state.key}`. A rerun and destroy abort the
+   * previous signal. A rejection of a key the template did not read goes to
+   * Fez.onError('task', ...).
+   */
+  task<A extends any[] = any[], T = any>(
+    key: string,
+    fn: (args: A, ctx: { signal: AbortSignal }) => T | Promise<T>,
+    deps?: () => A,
+  ): FezTask<T>;
 
   /**
    * context(key, value) provides a value to descendants (and this component);

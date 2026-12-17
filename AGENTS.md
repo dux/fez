@@ -16,7 +16,7 @@
 
 The bundled pjax (see "Bundled Pjax navigation" in the shared reference) lives in `src/fez/pjax/`.
 
-- `pjax.js` - the Pjax class and request lifecycle (created per `createPjax()` call so tests get fresh static state); `scripts.js` - `runScripts` / `runHeadScripts` for response scripts; `onclick.js` - link click delegate; `boot.js` - boot, called from `src/fez.js` behind the `fezPrimary` guard. URL state is `Fez.url` in `src/fez/lib/url.js` (pure parse/build; `push`/`replace` go through `window.Fez.pjax`), tested in `test/url.test.js`.
+- `pjax.js` - the Pjax class and request lifecycle (created per `createPjax()` call so tests get fresh static state); `scripts.js` - `runScripts` / `runHeadScripts` for response scripts; `onclick.js` - link click delegate; `boot.js` - boot, called from `src/fez/addons/pjax.js` for the primary fez copy (`Fez._.primary`). URL state is `Fez.url` in `src/fez/lib/url.js` (pure parse/build; `push`/`replace` go through `window.Fez.pjax`), tested in `test/url.test.js`.
 - Tests: `test/pjax-core.test.js`, `test/pjax-onclick.test.js`, `test/pjax-events.test.js` (shared env and `installMockFetch` / `fakeResponse` / `respond` in `test/pjax-env.js`), browser coverage in `test/browser/pjax-url-state.test.js`. `fez refactor` flags legacy `Pjax.` calls (`bin/fez-refactor`, tested in `test/fez-bin.test.js`). Types in `fez.d.ts` (`PjaxStatic`, `PjaxLoadOptions`, `FezUrl`, `FezUrlStatic`).
 - The old `~/dev/libs/dux-pjax` repo is deprecated reference only - changes happen here.
 
@@ -110,9 +110,26 @@ import Button from './components/ui-button.fez'; // default export is the class
   The browser runtime cannot strip types: loaded at runtime, a TS component is not defined and `Fez.onError('compile', ...)` says to use the plugin or `fez compile`.
 - The `<script fez>` runtime loading above still works.
 
+## Lean runtime: core and addons
+
+An app whose components all come precompiled from the plugin can load the core runtime and only the addons it uses, instead of the full `@dinoreic/fez` build:
+
+```js
+import '@dinoreic/fez/core'; // components, state, morph, CSS, transitions, Fez.req
+import '@dinoreic/fez/pjax'; // only if the app uses it
+import './components/ui-button.fez';
+```
+
+- Addons: `@dinoreic/fez/compiler` (`Fez.compile`, `<script fez>` / `<xmp fez>` / `<template fez>`, `Fez.head({ fez })`, string `HTML` templates, `<fez-inline>`, `<fez-demo>`, `<fez-demo-nav>`), `@dinoreic/fez/pjax` (`Fez.pjax`, `Fez.load`, `Fez.refresh`, `Fez.runScripts`, `Fez.url`), `@dinoreic/fez/dollar` (`Fez.$`, `this.$root`) and `@dinoreic/fez/dev` (`Fez.dev`, `window.LOG`).
+- The core is about 70 KB minified (25 KB gzipped); the full build is about 164 KB (57 KB gzipped).
+- The core keeps `<fez-component>`, `<fez-include>` and `<fez-if>`. Without the compiler addon, `Fez.compile`, a fez definition on the page and a string `HTML` template report `<what> needs the runtime compiler` through `Fez.onError('compile', ...)`.
+- Import the core before its addons and the addons before the components that need them; every module attaches to the one runtime (shared chunk in `dist/modules/`).
+- `@dinoreic/fez` (and `dist/fez.js`) is the core with every addon; nothing changes for apps that use it.
+
 ## Content-Security-Policy build
 
-For a page whose CSP has no `'unsafe-eval'`, import the CSP build and precompile every component with the bundler plugin:
+For a page whose CSP has no `'unsafe-eval'`, import the CSP build and precompile every component with the bundler plugin.
+It is the core with the pjax, dollar and dev addons; the runtime compiler cannot run without `'unsafe-eval'`, so it is left out (see "Lean runtime").
 
 ```js
 import '@dinoreic/fez/csp'; // dist/fez.csp.esm.js (also fez.csp.esm.min.js)
@@ -120,7 +137,8 @@ import './components/ui-button.fez';
 ```
 
 - It never turns strings into code; anything that needs it fails with `fez CSP build: <what> needs code evaluation ('unsafe-eval'); precompile components with the bundler plugin and pass functions, not strings` (thrown by `Fez.getFunction`, logged through `Fez.onError` / the console elsewhere).
-- That covers runtime compiling (`<script fez>`, `<template fez>`, `<xmp fez>`, `Fez.compile`, a string `HTML` template), `<fez-inline>`, `<fez-if>`, `:attr="expr"` on server-rendered tags, `Fez.getFunction('code')` (so string handler props) and `<demo>` scripts run by `Fez.index.apply`.
+- That covers `<fez-if>`, `:attr="expr"` on server-rendered tags, `Fez.getFunction('code')` (so string handler props) and `<demo>` scripts run by `Fez.index.apply`.
+- Runtime compiling (`<script fez>`, `<template fez>`, `<xmp fez>`, `Fez.compile`, a string `HTML` template) reports `needs the runtime compiler`, and `<fez-inline>` is not registered.
 - Precompiled handlers are bound through `fez-on` (see "Bundlers"), so no inline handler attribute needs `'unsafe-inline'`.
 - Scripts that Fez inserts (`<head>` blocks, pjax response scripts) carry the page nonce (`Fez.nonce()`): the loading script's nonce, else the first `<script nonce>` on the page (always the latter for the ESM / CSP build).
 
@@ -306,7 +324,7 @@ Rules for wiring components into an app; the component rules are above.
 1. Mount order is `init`, first render, `onMount`, then `onRefresh(props, changed)` with every prop in `changed`.
 2. A parent re-render hands a preserved child its new props: it re-renders when a value changed, then `onRefresh(props, changed)` fires with only the props whose value differs (`{}` when none did).
    There is no `onPropsChange`: load prop-driven data in `onRefresh` alone, `if ('container' in changed) this.load()`, never in `onMount` too and never by tracking the last value in state.
-3. Data that depends on props loads in `onRefresh` (rule 2); everything else loads in `onMount`.
+3. Data that depends on props loads in `onRefresh` (rule 2), or with `this.task()` when it is async data for `{#await}` ("Async tasks: this.task()"); everything else loads in `onMount`.
    Set `state.loading = true` only in `init()`: reloads then keep the current DOM and morph to the new data instead of flashing a spinner.
 4. Renders are batched per animation frame (a timer while the tab is hidden); the DOM does not change synchronously after a state write.
    `await this.tick()` resolves once the pending render reached the DOM.
@@ -765,6 +783,27 @@ class {
 - `{:then}` and `{:catch}` may omit the name; a block without `{:then}` renders nothing once the promise resolves
 - Inside `{#each}` every row has its own await state, so `{#each state.jobs as job}{#await job.result}...{/await}{/each}` works
 - When a new promise replaces the old one, the old one is ignored if it settles later
+- For data that depends on props or state, use `this.task()` (below) instead of re-assigning the promise by hand
+
+### Async tasks: `this.task()`
+
+`this.task(key, fn, deps)` runs async work tied to dependencies and assigns the promise to `this.state[key]` for `{#await}`.
+`fn(args, { signal })` gets the array `deps()` returned and an `AbortSignal`; a sync return or throw also becomes a promise.
+It runs once at creation, then again whenever `deps()` returns an array that differs element-wise (`Object.is`, length included).
+`deps` is optional (no deps: runs once) and is evaluated inside the render pass, so a `this.props.x` / `this.state.x` / globalState read there is tracked like a template read.
+A rerun aborts the previous signal first (unless that run already settled), and destroy aborts the current one.
+A superseded or aborted run is never reported.
+A rejection of a key the template does not read goes to `Fez.onError('task', ...)`; a rendered key is handled by `{#await}` (`{:catch}`).
+It returns `{ run(), abort() }`: `run()` reruns now with fresh deps and returns the new promise, `abort()` aborts the current signal.
+
+```javascript
+class {
+  init() {
+    this.task('user', ([id], { signal }) => fetch(`/api/users/${id}`, { signal }).then(r => r.json()), () => [this.props.id])
+  }
+}
+// {#await state.user}<p>Loading</p>{:then user}<b>{user.name}</b>{:catch error}<p>{error.message}</p>{/await}
+```
 
 **IMPORTANT: NEVER use `{#if}` inside attributes! Use ternary operator instead:**
 
@@ -1927,6 +1966,7 @@ this.addOnDestroy(fn); // Run fn on destroy; returns a function that drops it
 this.observeResize(el, (rect, el) => {}); // Now + on every resize of el, throttled (200ms)
 await this.tick(); // After the pending render reached the DOM
 this.context('key', value); this.context('key'); // Provide / read context up the tree
+this.task('user', ([id], { signal }) => load(id, signal), () => [this.props.id]); // async state tied to deps, aborted on change/destroy, for {#await state.user}
 this.state.editor = editor; // never rendered, so never re-renders
 this.formData(); // { name: value } of the closest or contained form ({} when none; a repeated name keeps its last value, files are File objects)
 this.childNodes(); // the element children the tag had before mount (the slot content), as an array

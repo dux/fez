@@ -3,6 +3,7 @@
     <li>Async data loading demo with loading/error states</li>
     <li>Pure Fez, no external dependencies</li>
     <li>Uses <code>{#await}</code> block for declarative promise handling</li>
+    <li><code>this.task()</code> reloads when its dependencies change and aborts the previous request</li>
   </ul>
 </info>
 
@@ -16,6 +17,20 @@ class {
 
   init() {
     this.state.userData = this.fetchUser()
+    this.state.userId = 1
+
+    // reruns when userId changes and aborts the previous request through the signal
+    this.task('team', ([id], { signal }) => this.loadMember(id, signal), () => [this.state.userId])
+  }
+
+  loadMember(id, signal) {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => resolve({ id, name: ['Alice', 'Bob', 'Carol'][id - 1] }), 800)
+      signal.addEventListener('abort', () => {
+        clearTimeout(timer)
+        reject(new DOMException('Aborted', 'AbortError'))
+      })
+    })
   }
 
   fetchUser() {
@@ -145,4 +160,21 @@ button {
     <br/>
     <button onclick="fez.reload()">Try Again</button>
   </div>
+{/await}
+
+<h4>this.task(): reload on dependency change</h4>
+<div class="tabs">
+  {#each [1, 2, 3] as id}
+    <button onclick="fez.state.userId = {id}">User {id}</button>
+  {/each}
+</div>
+{#await state.team}
+  <div class="loading">
+    <div class="spinner"></div>
+    <span>Loading member {state.userId}...</span>
+  </div>
+{:then member}
+  <p>Member #{member.id}: <b>{member.name}</b></p>
+{:catch error}
+  <div class="error">{error.message}</div>
 {/await}
