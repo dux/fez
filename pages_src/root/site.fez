@@ -47,7 +47,7 @@
     }
   </script>
 
-  <div class="site-wrap {state.path == 'playground.html' ? 'no-pjax' : ''}">
+  <div class="site-wrap">
     <a class="brand" href="index.html">
       <img src="fez.png" alt="" />
       <span class="brand-copy">
@@ -102,7 +102,7 @@
 <xmp fez="site-live">
   <!--
     Browser-chrome card used on the home page.
-    <site-live title="index.html" right-title="fez.js · ~35KB gzip"> ... </site-live>
+    <site-live title="index.html" right-title="fez.js · browser build"> ... </site-live>
     Everything between the tags is rendered below the title bar, unwrapped.
   -->
   <div class="bar">
@@ -259,16 +259,30 @@
         const bundle = (name, kind, desc) => ({ name, kind, desc, url: base + name })
         this.state.files = [
           bundle('fez.js', 'iife', 'Full browser build. Defines the global Fez and loads with a plain script tag. Use it while developing.'),
-          bundle('fez.min.js', 'iife min', 'Minified browser build. Same API and the smallest payload - the default for production.'),
+          bundle('fez.min.js', 'iife min', 'Minified browser build. Use this for production with a plain script tag.'),
           bundle('fez.esm.js', 'esm', 'ES module build for import. Use it from a bundler or a script type="module".'),
           bundle('fez.esm.min.js', 'esm min', 'Minified ES module build.'),
+          bundle('fez.csp.esm.js', 'esm csp', 'For precompiled components on pages without unsafe-eval.'),
+          bundle('fez.csp.esm.min.js', 'esm csp min', 'Minified CSP build for precompiled components.'),
           bundle('fez.cjs', 'cjs', 'CommonJS build for require() in Node and older toolchains.'),
           bundle('fez.js.map', 'map', 'Source map for fez.js. Served beside the bundle; browser devtools load it automatically.'),
           bundle('fez.min.js.map', 'map', 'Source map for fez.min.js.'),
           bundle('fez.esm.js.map', 'map', 'Source map for fez.esm.js.'),
           bundle('fez.esm.min.js.map', 'map', 'Source map for fez.esm.min.js.'),
+          bundle('fez.csp.esm.js.map', 'map', 'Source map for fez.csp.esm.js.'),
+          bundle('fez.csp.esm.min.js.map', 'map', 'Source map for fez.csp.esm.min.js.'),
           bundle('fez.cjs.map', 'map', 'Source map for fez.cjs.'),
         ]
+        this.state.sizes = {}
+      }
+
+      async onMount() {
+        const { ok, data } = await Fez.req('./fez-site.json')
+        if (ok && data?.sizes) this.state.sizes = data.sizes
+      }
+
+      sizeLabel(size) {
+        return `${(size.bytes / 1000).toFixed(1)} kB · ${(size.gzip / 1000).toFixed(1)} kB gzip`
       }
 
       copy(url) {
@@ -289,6 +303,9 @@
             <div class="dist-head">
               <code class="dist-name">{file.name}</code>
               <span class="dist-kind">{file.kind}</span>
+              {#if state.sizes[file.name]}
+                <span class="dist-size">{fez.sizeLabel(state.sizes[file.name])}</span>
+              {/if}
             </div>
             <p class="dist-desc">{file.desc}</p>
             <code class="dist-url">{file.url}</code>
@@ -330,6 +347,8 @@
       letter-spacing: 0.04em;
       text-transform: uppercase;
     }
+
+    .dist-size { font: 13px var(--font-mono); color: var(--ink-2); }
 
     .dist-desc { margin: 7px 0 9px 0; color: var(--ink-2); font-size: 15px; line-height: 1.55; }
 

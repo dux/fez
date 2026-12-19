@@ -9,7 +9,7 @@
 
 // `import 'x'` and `import <clause> from 'x'`, optionally `with { ... }`
 const IMPORT_RE =
-  /^[ \t]*import(?![\w$]|\s*[(.])\s*(?:([^'";]*?)\s*from\s*)?(['"])([^'"\n]+)\2\s*(?:with\s*(\{[^}]*\}))?[ \t]*;?/gm;
+  /^[ \t]*import(?![\w$]|\s*[(.])\s*(?:([^'";]*?)\s*from\s*)?(['"])([^'"\n]+)\2(?:\s*with\s*(\{[^}]*\}))?[ \t]*;?/gm;
 const IMPORT_META_RE = /\bimport\.meta\b/g;
 
 /**

@@ -82,4 +82,4 @@
   zero
 {/if}
 <span>&mdash;</span>
-(global max: {globalState.maxCount})
+(global max: {globalState.maxCount ?? 0})

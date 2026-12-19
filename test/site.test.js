@@ -50,3 +50,22 @@ test('site build generates the component list before copying it to output', asyn
     'fez/ui-a\nfez/ui-z\n',
   );
 });
+
+test('site metadata separates demos from helpers and measures the shipped bundles', () => {
+  const root = fixture();
+  const site = path.join(root, 'pages_src/root');
+  fs.writeFileSync(
+    path.join(site, 'fez/ui-z.fez'),
+    '<demo><demo-child></demo-child></demo>\n<xmp fez="demo-child">Hello</xmp>',
+  );
+  fs.mkdirSync(path.join(root, 'dist'));
+  const bytes = Buffer.from('Hello, Fez!');
+  fs.writeFileSync(path.join(root, 'dist/fez.min.js'), bytes);
+  fs.writeFileSync(path.join(root, 'dist/fez.min.js.map'), '{}');
+  writeDocsIndex(root);
+  expect(JSON.parse(fs.readFileSync(path.join(site, 'fez-site.json'), 'utf8'))).toEqual({
+    demos: ['ui-z'],
+    helpers: ['ui-a'],
+    sizes: { 'fez.min.js': { bytes: bytes.length, gzip: Bun.gzipSync(bytes).length } },
+  });
+});

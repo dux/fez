@@ -8,7 +8,7 @@
 </info>
 
 <demo>
-  <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 200px)); gap: 20px;">
+  <div style="display: grid; grid-template-columns: repeat(3, minmax(0, 200px)); gap: 3%;">
     <ui-clock city="Zagreb" zone="Europe/Zagreb"></ui-clock>
     <ui-clock city="NYC" zone="America/New_York"></ui-clock>
     <ui-clock city="Sydney" zone="Australia/Sydney"></ui-clock>

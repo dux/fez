@@ -4,6 +4,7 @@ node_modules/
 tmp/
 dist/
 pages_src/root/fez.txt
+pages_src/root/fez-site.json
 .npmrc
 npm-debug.log*
 .DS_Store

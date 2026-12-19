@@ -137,79 +137,76 @@ body.site code.hljs { font-family: var(--font-mono); border-radius: 10px; }
 
 /* ---------- hero ---------- */
 
-.site-hero { padding: 72px 0 64px 0; }
-.site-hero .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 48px; align-items: center; }
-.site-hero .grid > * { min-width: 0; }
+.site-hero { padding: 72px 0 64px; }
 .site-hero .site-h1 em { font-style: normal; color: var(--fez); }
-.site-hero .install {
-  display: inline-flex; align-items: center; gap: 14px;
-  margin-top: 10px; padding: 10px 14px 10px 16px;
-  font: 14px var(--font-mono); color: var(--ink-2);
-  background: var(--paper-2); border: 1px solid var(--line); border-radius: 10px;
-  max-width: 100%; overflow: hidden;
+.site-home { padding: 54px 0; }
+.site-home .grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px 52px;
+  align-content: center;
 }
-.site-hero .install span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-.site-hero .install button {
+.site-home .site-h1 { font-size: clamp(30px, 4.3vw, 56px); }
+.site-home .intro { align-self: end; }
+.site-home .site-lead { margin: 20px 0 24px; max-width: 52ch; }
+.site-home .site-live-fez { grid-column: 2; grid-row: 1 / 3; align-self: center; }
+.site-home .ui-clock-fez { width: min(230px, 100%); aspect-ratio: 1; }
+.site-home .out { padding: 22px; }
+.site-home .docs-link { align-self: center; font-size: 15px; font-weight: 500; margin-left: 6px; }
+.site-home .install {
+  display: flex; align-items: center; gap: 14px; align-self: start;
+  box-sizing: border-box; width: fit-content; max-width: 100%; padding: 9px 10px 9px 14px;
+  font: 13px var(--font-mono); color: var(--ink-2);
+  background: var(--paper-2); border: 1px solid var(--line); border-radius: 10px;
+}
+.site-home .install span { min-width: 0; overflow-wrap: anywhere; }
+.site-home .install button {
   font: 600 12px var(--font-body); padding: 6px 10px; border-radius: 6px;
   border: 1px solid var(--line-2); background: #fff; color: var(--ink); cursor: pointer;
 }
-.site-hero .install button:hover { border-color: var(--ink); }
+.site-home .install button:hover { border-color: var(--ink); }
 
-/* two site-live cards side by side (home page examples) */
-.site-live-grid { display: grid; grid-template-columns: 1fr 1fr; align-items: start; gap: 22px; margin-top: 34px; }
+/* ---------- live examples ---------- */
+
+.home-examples, .home-start { padding: 44px 0 56px; }
+.site-live-grid { display: grid; grid-template-columns: 1fr 1fr; align-items: start; gap: 24px; margin-top: 28px; }
 .site-live-grid > * { min-width: 0; }
-
-/* ---------- comparison tables ---------- */
-
-.site-cmp { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 15px; background: #fff;
-  border: 1px solid var(--line); border-radius: var(--r); overflow: hidden; }
-.site-cmp th, .site-cmp td { padding: 14px 16px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--line); }
-.site-cmp th { font: 600 13px var(--font-mono); letter-spacing: 0.02em; color: var(--ink); background: #ececea; }
-.site-cmp th.is-fez { background: var(--fez); color: #fff; }
-.site-cmp td:first-child { font-weight: 600; color: var(--ink); white-space: nowrap; }
-.site-cmp td { color: var(--ink-2); }
-.site-cmp td.is-fez { background: var(--fez-tint); color: var(--ink); font-weight: 500; }
-.site-cmp tr:last-child td { border-bottom: none; }
-.site-cmp code { background: #fff; }
-.site-cmp td.is-fez code { background: #fff; border-color: var(--fez-tint-2); }
-.site-cmp-wrap { overflow-x: auto; margin: 28px 0 0 0; }
-.site-cmp-wrap + .site-h3 { margin-top: 56px; }
-
-/* ---------- feature grid ---------- */
-
-.site-features { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; margin-top: 36px; }
-.site-feature {
-  border: 1px solid var(--line); border-radius: var(--r); padding: 22px 22px 20px 22px; background: #fff;
+.home-demo { padding: 22px 24px; }
+.home-demo > p { color: var(--ink-2); font-size: 16px; margin: 0 0 20px; }
+.home-examples .home-demo {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto auto 1fr;
+  min-height: 254px;
+  align-items: start;
+  box-sizing: border-box;
 }
-.site-feature h4 { margin: 0 0 6px 0; font: 600 17px/1.3 var(--font-display); letter-spacing: -0.01em; color: var(--ink); }
-.site-feature p { margin: 0; font-size: 15px; line-height: 1.55; color: var(--ink-2); }
-.site-feature code { font-size: 0.85em; }
-.site-feature .glyph { font: 13px var(--font-mono); color: var(--fez); margin-bottom: 10px; display: block; }
+.home-demo .ui-tags-fez li { overflow-wrap: anywhere; max-width: 100%; }
+.home-demo .ui-tip-fez input[type="range"] { box-sizing: border-box; padding: 0; }
+.home-code { margin: 0; background: #1e1e1e; color: #d7dae0; overflow-x: auto; }
+body.site .home-code code {
+  display: block; padding: 14px 18px; border: 0; border-radius: 0;
+  background: transparent; color: inherit; font: 13.5px/1.65 var(--font-mono);
+}
+.home-actions { position: relative; border-top: 1px solid var(--line); }
+.home-source summary, .home-edit { font-size: 14px; font-weight: 500; line-height: 24px; }
+.home-source summary { width: fit-content; cursor: pointer; padding: 12px 18px; }
+.home-source summary:hover { color: var(--fez); }
+.home-source pre { margin: 0; max-height: 360px; overflow: auto; }
+.home-source pre code { border-radius: 0; font: 13px/1.55 var(--font-mono); }
+.home-edit { position: absolute; right: 18px; top: 12px; text-decoration: none; }
+.home-edit:hover { text-decoration: underline; }
 
-/* ---------- llm / electron ---------- */
-
-.site-llm { display: grid; grid-template-columns: 0.8fr 1.2fr; gap: 48px; align-items: start; }
-.site-llm > * { min-width: 0; }
 .site-reasons { list-style: none; padding: 0; margin: 0; display: grid; gap: 0; border-top: 1px solid var(--line); }
 .site-reasons li { margin: 0; padding: 18px 0; border-bottom: 1px solid var(--line); display: grid; grid-template-columns: 200px 1fr; gap: 20px; }
-.site-reasons li b, .site-keeps li b { font-family: var(--font-display); font-weight: 600; font-size: 17px; letter-spacing: -0.01em; }
+.site-reasons li b { font-family: var(--font-display); font-weight: 600; font-size: 17px; letter-spacing: -0.01em; }
 .site-reasons li span { color: var(--ink-2); font-size: 15.5px; line-height: 1.55; }
-
-/* "what jQuery got right" - lead word, the jQuery promise, how Fez keeps it */
-.site-keeps { list-style: none; padding: 0; margin: 8px 0 0 0; border-top: 1px solid var(--line); }
-.site-keeps li { margin: 0; padding: 18px 0; border-bottom: 1px solid var(--line); display: grid; grid-template-columns: 220px 1fr 1.4fr; gap: 24px; }
-.site-keeps li span { font-size: 15.5px; line-height: 1.55; color: var(--ink-2); }
-.site-keeps li span:last-child { color: var(--ink); }
-.site-keeps li.head { padding: 10px 0; }
-.site-keeps li.head span { font: 600 12.5px var(--font-mono); letter-spacing: 0.03em; color: var(--ink-3); }
-.site-keeps li.head span:last-child { color: var(--fez); }
-.site-kicker { font-family: var(--font-display); font-size: 19px; font-weight: 600; letter-spacing: -0.01em; color: var(--ink-2); margin: 48px 0 14px 0; }
 
 /* ---------- steps (counter tutorial) ---------- */
 
-.site-steps { counter-reset: step; list-style: none; padding: 0; margin: 32px 0 0 0; }
+.site-steps { counter-reset: step; list-style: none; padding: 0; margin: 0; }
 .site-steps > li { position: relative; padding: 0 0 36px 64px; margin: 0; border-left: 1px solid var(--line); margin-left: 19px; min-width: 0; }
-.site-steps pre, .site-code pre { max-width: 100%; overflow-x: auto; }
+.site-code pre { max-width: 100%; overflow-x: auto; }
 .site-steps > li:last-child { border-left-color: transparent; padding-bottom: 0; }
 .site-steps > li::before {
   counter-increment: step; content: counter(step);
@@ -218,9 +215,9 @@ body.site code.hljs { font-family: var(--font-mono); border-radius: 10px; }
   background: var(--ink); color: #fff;
   font: 600 15px/38px var(--font-mono); text-align: center;
 }
-.site-steps > li > p:first-child, .site-steps .step-title { font-weight: 600; margin: 0 0 8px 0; font-size: 17px; }
-.site-steps .ui-editor-fez pre { margin-top: 8px; }
-.site-steps .ui-editor-fez code { font-size: 13.5px; line-height: 1.55; }
+.site-steps > li > p:first-child { font-weight: 600; margin: 0 0 8px 0; font-size: 17px; }
+.site-steps .home-code { border-radius: 9px; }
+body.site .site-steps .home-code code { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; }
 
 /* ---------- docs ---------- */
 
@@ -263,84 +260,6 @@ body.site .site-md pre code { background: transparent; border: none; padding: 0;
 .site-footer-fez .site-wrap { display: flex; flex-wrap: wrap; gap: 16px 32px; align-items: center; }
 body.site .site-footer-fez a { color: var(--ink-2); }
 .site-footer-fez .spacer { flex: 1; }
-
-/* ---------- the one thing ---------- */
-
-.site-claim-quote {
-  font-family: var(--font-display);
-  font-size: clamp(21px, 2.1vw, 27px);
-  line-height: 1.36;
-  letter-spacing: -0.015em;
-  font-weight: 500;
-  color: var(--ink);
-  max-width: 900px;
-  margin: 0 0 22px 0;
-  padding-left: 22px;
-  border-left: 3px solid var(--fez);
-}
-.site-claim-quote b { font-weight: 700; color: var(--fez); }
-.site-claim .site-lead { max-width: 860px; }
-.site-claim-note {
-  margin: 18px 0 0 0;
-  padding: 22px 24px;
-  border: 1px solid var(--line);
-  border-left: 3px solid var(--gold);
-  border-radius: var(--r);
-  background: var(--paper-2);
-}
-.site-claim-note h4 {
-  margin: 0 0 10px 0;
-  font: 600 17px/1.3 var(--font-display);
-  letter-spacing: -0.01em;
-  color: var(--ink);
-}
-.site-claim-note p { margin: 0; font-size: 15.5px; line-height: 1.6; color: var(--ink-2); max-width: 88ch; }
-.site-claim-note p + p { margin-top: 10px; }
-.site-claim-note em { font-style: normal; font-weight: 600; color: var(--ink); }
-.site-claim-note code { font-size: 0.85em; background: var(--paper); }
-
-.site-versus { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; margin-top: 18px; }
-.site-versus > * { min-width: 0; }
-.site-versus section {
-  border: 1px solid var(--line);
-  border-radius: var(--r);
-  background: var(--paper);
-  padding: 22px 24px;
-}
-.site-versus h4 {
-  margin: 0 0 16px 0;
-  padding-bottom: 12px;
-  border-bottom: 1px solid var(--line);
-  font: 400 13px var(--font-mono);
-  letter-spacing: 0.02em;
-  color: var(--ink-3);
-}
-.site-versus h4 b { color: var(--ink); font-weight: 600; }
-.site-versus ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 13px; }
-.site-versus li, .site-rules li {
-  position: relative;
-  margin: 0;
-  padding-left: 18px;
-  font-size: 15.5px;
-  line-height: 1.55;
-  color: var(--ink-2);
-}
-.site-versus li::before, .site-rules li::before {
-  content: "";
-  position: absolute;
-  left: 0;
-  top: 9px;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--fez);
-}
-.site-versus li b, .site-rules li b { color: var(--ink); font-weight: 600; }
-.site-versus li em { font-style: normal; font-weight: 600; color: var(--ink); }
-.site-versus code, .site-rules code { font-size: 0.85em; }
-.site-rules { list-style: none; margin: 8px 0 0 0; padding: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 14px 40px; }
-.site-rules li { font-size: 17px; }
-.site-rules li::before { top: 10px; }
 
 /* ---------- examples page ---------- */
 
@@ -478,10 +397,13 @@ body.site .site-feature-row .site-live-fez .src pre code {
 
 /* ---------- responsive ---------- */
 
+@media (max-width: 1250px) {
+  .site-nav-fez .brand-copy small { display: none; }
+  .site-nav-fez ul a { padding-inline: 8px; white-space: nowrap; }
+}
 @media (max-width: 960px) {
   .site-nav-fez .brand img { height: 30px; transform: none; }
   .site-nav-fez .brand-copy strong { font-size: 21px; }
-  .site-nav-fez .brand-copy small { display: none; }
   .site-nav-fez .site-wrap { flex-wrap: nowrap; gap: 12px; }
   .site-nav-fez .brand { flex: 0 0 auto; }
   .site-nav-fez .nav-burger {
@@ -505,20 +427,33 @@ body.site .site-feature-row .site-live-fez .src pre code {
   }
   .site-nav-fez ul.open { display: flex; }
   .site-nav-fez ul a { padding: 10px 12px; white-space: nowrap; }
-  .site-hero .grid, .site-llm, .site-docs, .site-versus, .site-rules { grid-template-columns: 1fr; }
-  .site-live-grid { grid-template-columns: 1fr; }
-  .site-features { grid-template-columns: 1fr 1fr; }
+  .site-home .grid, .site-docs, .site-live-grid { grid-template-columns: minmax(0, 1fr); }
+  .site-home .site-h1 { font-size: clamp(27px, 8vw, 54px); }
+  .site-home .site-live-fez { grid-column: auto; grid-row: auto; }
+  .site-home .install { width: 100%; justify-content: space-between; }
+  .home-examples .home-demo { min-height: 0; }
   .site-toc { position: static; max-height: none; columns: 2; }
-  .site-reasons li, .site-keeps li { grid-template-columns: 1fr; gap: 4px; }
-  .site-keeps li.head { display: none; }
-  .site-keeps li span:first-of-type::before { content: "jQuery: "; font: 600 12px var(--font-mono); color: var(--ink-3); }
-  .site-keeps li span:last-child::before { content: "Fez: "; font: 600 12px var(--font-mono); color: var(--fez); }
+  .site-reasons li { grid-template-columns: 1fr; gap: 4px; }
   .site-feature-row { grid-template-columns: 1fr; gap: 24px; align-items: start; }
   .site-feature-copy { max-width: 720px; }
 }
 @media (max-width: 640px) {
-  .site-features { grid-template-columns: 1fr; }
+  .site-home { padding: 32px 0; }
+  .site-home .site-lead { font-size: 17px; margin: 16px 0 18px; }
+  .site-home .site-btns { gap: 10px; }
+  .site-home .site-btn { padding: 12px 14px; font-size: 14px; }
+  .site-home .docs-link { margin-left: 0; }
+  .site-home .out { padding: 14px; }
+  .site-home .ui-clock-fez { width: 168px; }
+  .home-demo { padding: 18px 16px; }
+  body.site .home-code code { font-size: 12px; padding: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .site-steps > li { padding-left: 32px; }
+  .site-steps > li::before { width: 30px; height: 30px; line-height: 30px; left: -16px; }
+  .home-source summary { padding-left: 12px; }
+  .home-edit { right: 12px; }
+  .home-source summary, .home-edit { font-size: 13px; }
   .site-section { padding: 56px 0; }
+  .home-examples, .home-start { padding: 32px 0; }
   .site-nav-fez .site-wrap { height: 58px; padding: 0 16px; }
   .site-toc { columns: 1; }
   .site-features-hero { padding: 52px 0 40px 0; }

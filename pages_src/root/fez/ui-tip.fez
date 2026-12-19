@@ -19,9 +19,10 @@
   }
 
   beforeRender() {
-    const tip = this.state.bill * this.state.tip / 100
+    const bill = Number(this.state.bill)
+    const tip = bill * this.state.tip / 100
     this.state.tip_sum = tip.toFixed(2)
-    this.state.total = (this.state.bill + tip).toFixed(2)
+    this.state.total = (bill + tip).toFixed(2)
   }
 </script>
 
@@ -107,7 +108,7 @@
   <input type="number" min="0" step="1" fez:bind="state.bill" />
 </label>
 
-<input type="range" min="0" max="30" fez:bind="state.tip" style="--pct: {state.tip / 30 * 100}%" />
+<input type="range" min="0" max="30" aria-label="Tip percentage" fez:bind="state.tip" style="--pct: {state.tip / 30 * 100}%" />
 
 <p class="out">
   <span>{state.tip}% tip is <b>${state.tip_sum}</b></span>
