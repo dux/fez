@@ -4,7 +4,7 @@
 
 Check the Demo site https://dux.github.io/fez/ or try the live editor with recompile-as-you-type at https://dux.github.io/fez/playground.html
 
-FEZ is a small library (about 140KB minified, about 48KB gzipped, Pjax navigation included) that allows writing of [Custom DOM elements](https://developer.mozilla.org/en-US/docs/Web/API/Web_Components/Using_custom_elements) in a clean and easy-to-understand way.
+Fez lets you add [custom elements](https://developer.mozilla.org/en-US/docs/Web/API/Web_Components/Using_custom_elements) and Pjax navigation to existing HTML. [Compare bundle sizes and CDN URLs](https://dux.github.io/fez/dist.html).
 
 It uses
 
@@ -1261,7 +1261,7 @@ This example showcases:
 ### Why It's Great
 
 - **Zero Build Step** - Just include the script and start coding
-- **About 140KB Minified (about 48KB gzipped)** - Small footprint, page navigation included
+- **One browser script** includes the component runtime, compiler and page navigation.
 - **Framework Agnostic** - Use alongside React, Vue, or any other framework
 - **Progressive Enhancement** - Perfect for modernizing legacy applications one component at a time
 - **Native Performance** - Leverages browser's native Custom Elements API
@@ -1945,7 +1945,7 @@ import './components/ui-button.fez'
 | `@dinoreic/fez/dollar` | `Fez.$`, `this.$root` |
 | `@dinoreic/fez/dev` | `Fez.dev.dump`, `Fez.dev.highlightAll`, `window.LOG` |
 
-- The core is about 70 KB minified (25 KB gzipped); the full build is about 164 KB (57 KB gzipped).
+- The [distribution page](https://dux.github.io/fez/dist.html) lists standalone bundle sizes before and after gzip.
 - The core keeps `<fez-component>`, `<fez-include>` and `<fez-if>`.
   Without the compiler addon, `Fez.compile`, a fez definition on the page and a string `HTML` template report `<what> needs the runtime compiler` through `Fez.onError('compile', ...)`.
 - Import the core before its addons, and the addons before the components that need them; all modules share one runtime chunk (`dist/modules/`).
@@ -2877,6 +2877,7 @@ See `pages_src/root/raw.html` for a minimal example.
 ### fez-demo-nav
 
 A filterable "quick select" picker for demo pages that lists every component with a demo.
+For asynchronously loaded galleries, pass an array of demo names with `:names="state.names"` so filtering works before registration finishes.
 Picking one stores it in `globalState.demoSelected` and the URL hash (`#fez-demo-<name>`); the page renders `<fez-demo-nav for={name}>` above the selected section, and that instance scrolls itself into view on mount.
 `offset="76"` leaves room for a sticky header (default 16 px); `for="ui-x"` marks the instance placed above that component's section.
 

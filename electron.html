@@ -215,7 +215,7 @@ contextBridge.exposeInMainWorld('api', {
             <li><b>No bundler, no dev server</b><span>No Vite config, no HMR plugin, no asset pipeline. <code>win.loadFile('renderer/index.html')</code> and the page loads its own components. Reload the window to see a change.</span></li>
             <li><b>Vanilla DOM meets IPC</b><span><code>contextBridge</code> hands the renderer plain objects and promises; a Fez component is a plain class with <code>this.state</code>. Assign the result, the view updates - no store, no adapter, no effect hooks to wire.</span></li>
             <li><b>Desktop-grade re-renders</b><span>Real-DOM morph with hash-based skip. Focus, scroll position, selection and running animations survive renders - what a long-lived window full of inputs needs.</span></li>
-            <li><b>Small surface for humans and models</b><span>~35KB gzipped, one template syntax, one <a href="https://github.com/dux/fez/blob/main/AGENTS.md">AGENTS.md</a>. Less to learn, less to get wrong, less to review.</span></li>
+            <li><b>Small surface for humans and models</b><span>One <a href="./dist.html">browser bundle</a>, one template syntax, one <a href="https://github.com/dux/fez/blob/main/AGENTS.md">AGENTS.md</a>. Less to learn, less to get wrong, less to review.</span></li>
           </ul>
         </div>
       </section>

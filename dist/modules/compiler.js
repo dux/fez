@@ -1500,7 +1500,7 @@ ${escapeTemplateLiteral(style)}
 }
 
 // src/fez/lib/runtime-module.js
-var IMPORT_RE = /^[ \t]*import(?![\w$]|\s*[(.])\s*(?:([^'";]*?)\s*from\s*)?(['"])([^'"\n]+)\2\s*(?:with\s*(\{[^}]*\}))?[ \t]*;?/gm;
+var IMPORT_RE = /^[ \t]*import(?![\w$]|\s*[(.])\s*(?:([^'";]*?)\s*from\s*)?(['"])([^'"\n]+)\2(?:\s*with\s*(\{[^}]*\}))?[ \t]*;?/gm;
 var IMPORT_META_RE = /\bimport\.meta\b/g;
 function lowerModuleSyntax(code, base, imports = {}) {
   let count = 0;
@@ -2567,10 +2567,11 @@ function loadCompilerDefaults(Fez2) {
     class {
       PROPS = {
         for: { type: String, default: "" },
-        offset: { type: Number, default: 16 }
+        offset: { type: Number, default: 16 },
+        names: { type: Array, default: null }
       };
-      init() {
-        this.state.items = [];
+      init(props) {
+        this.state.items = props.names || Fez2.index.withDemo().sort();
         this.state.activeIndex = -1;
         this.state.markerTop = 0;
         this.state.markerHeight = 0;
@@ -2581,11 +2582,13 @@ function loadCompilerDefaults(Fez2) {
       // list rendered by the panel - keeps the original index so data-index,
       // the marker and activeIndex stay valid while filtered
       beforeRender() {
-        const query = String(this.state.filter || "").trim().toLowerCase();
-        this.state.visible = (this.state.items || []).map((name, index) => ({ name, index })).filter((item) => !query || item.name.toLowerCase().includes(query));
+        this.state.visible = this.filtered(this.state.filter);
+      }
+      filtered(value) {
+        const query = String(value || "").trim().toLowerCase();
+        return this.state.items.map((name, index) => ({ name, index })).filter((item) => !query || item.name.toLowerCase().includes(query));
       }
       onMount() {
-        this.loadComponents();
         this.on("scroll", this.updateActive, { throttle: 50 });
         this.on("resize", this.updateMarker, { throttle: 100 });
         this.on("hashchange", this.syncToHash);
@@ -2604,21 +2607,16 @@ function loadCompilerDefaults(Fez2) {
       afterRender() {
         this.setTimeout(() => this.updateMarker(), 0);
       }
-      // components keep registering while the demo list loads - wait until the
-      // count is stable between two polls before trusting it
-      loadComponents(lastCount = -1) {
-        const names = Fez2.index.withDemo().sort();
-        if (!names.length || names.length !== lastCount) {
-          this.setTimeout(() => this.loadComponents(names.length), 200);
-          return;
+      onRefresh(props, changed) {
+        if ("names" in changed) {
+          this.state.items = props.names || Fez2.index.withDemo().sort();
         }
-        this.state.items = names;
-        this.setTimeout(() => this.syncToHash() || this.updateActive(), 0);
+        this.syncToHash() || this.updateActive();
       }
       // sections render async, one fetch per component - poll until every demo
       // component has its anchor on the page (or give up after ~3s)
       whenSectionsReady(callback, tries = 0) {
-        const names = Fez2.index.withDemo();
+        const names = this.state.items;
         const ready = names.length && names.every((name) => document.getElementById(this.sectionId(name)));
         if (ready || tries > 30) {
           this.setTimeout(callback, 0);
@@ -2629,10 +2627,16 @@ function loadCompilerDefaults(Fez2) {
       sectionId(name) {
         return `fez-demo-${String(name).replace(/[^a-z0-9_-]/gi, "-")}`;
       }
+      sectionUrl(name) {
+        return window.location.pathname + window.location.search + "#" + this.sectionId(name);
+      }
       toggle() {
         this.state.open = !this.state.open;
         this.state.filter = "";
         if (this.state.open) {
+          if (!this.props.names) {
+            this.state.items = Fez2.index.withDemo().sort();
+          }
           this.setTimeout(() => this.updateMarker(), 0);
         }
       }
@@ -2657,7 +2661,7 @@ function loadCompilerDefaults(Fez2) {
         }
         if (event.key === "Enter") {
           event.preventDefault();
-          const first = this.state.visible[0];
+          const first = this.filtered(event.target.value)[0];
           if (first) {
             this.select(first.name);
           }
@@ -2701,7 +2705,7 @@ function loadCompilerDefaults(Fez2) {
         this.state.open = false;
         this.state.filter = "";
         if (window.history?.replaceState) {
-          window.history.replaceState(null, "", `#${this.sectionId(name)}`);
+          window.history.replaceState(window.history.state, "", this.sectionUrl(name));
         }
         if (this.globalState.demoSelected === name) {
           this.revealSection(name);
@@ -2714,7 +2718,11 @@ function loadCompilerDefaults(Fez2) {
         event?.stopPropagation?.();
         this.state.open = false;
         if (window.history?.replaceState) {
-          window.history.replaceState(null, "", window.location.pathname + window.location.search);
+          window.history.replaceState(
+            window.history.state,
+            "",
+            window.location.pathname + window.location.search
+          );
         }
         Fez2.state.set("demoNavReveal", true);
         this.globalState.demoSelected = "";
@@ -3043,7 +3051,7 @@ function loadCompilerDefaults(Fez2) {
               {#each state.visible as item}
                 <a
                   class="fez-demo-nav-link {state.activeIndex === item.index ? 'active' : ''}"
-                  href="#{fez.sectionId(item.name)}"
+                  href={fez.sectionUrl(item.name)}
                   data-index={item.index}
                   aria-current={state.activeIndex === item.index && state.activeIndex >= 0 ? 'page' : 'false'}
                 >{item.name}</a>

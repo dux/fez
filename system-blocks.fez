@@ -2,70 +2,41 @@
 <xmp fez="promo-blocks">
   <script>
     init() {
-      const src = './fez.txt'
-
-      // Get component names for rendering
-      Fez.req(src, { cache: 300 }).then(({ data: text }) => {
-        const paths = text.trim().split('\n').filter(n => n.trim() && !n.startsWith('#'))
-        // Extract component names (last part of path, without extension)
-        const names = paths.map(p => p.split('/').pop().replace('.fez', ''))
-        this.state.names = names
-        this.globalState.fezComponents = names
-
-        // the picker renders above the selected block, so honour #fez-demo-x
-        // before the blocks land instead of flashing it at the top first
-        const hash = window.location.hash.slice(1)
-        const selected = names.find(name => `fez-demo-${name}` === hash)
-        if (selected) this.globalState.demoSelected = selected
-      })
-
-      // Load all components using txt list feature
-      Fez.head({ fez: src }, () => {
-        // Restore scroll position after content loads
-        setTimeout(() => {
-          const scrollY = sessionStorage.getItem('scrollY')
-          if (scrollY) {
-            window.scrollTo(0, parseInt(scrollY))
-            sessionStorage.removeItem('scrollY')
-          }
-        }, 200)
-
-        const allNames = Fez.index.names()
-        const withDemo = Fez.index.withDemo()
-        const undocumented = allNames.filter(n => !withDemo.includes(n)).sort()
-        if (undocumented.length) {
-          const container = this.find('#undocumented')
-          if (container) {
-            container.innerHTML = '<h3 style="margin-top: 40px; color: #888;">Undocumented components</h3>'
-              + '<div style="display: flex; flex-wrap: wrap; gap: 8px;">'
-              + undocumented.map(n => `<code style="padding: 4px 8px; background: #f5f5f5; border-radius: 4px; font-size: 14px;">&lt;${n}&gt;</code>`).join('')
-              + '</div>'
-          }
-        }
-      })
+      this.state.names = []
+      this.state.failed = false
     }
 
-    // quick select sits before the list until something is picked, then the
-    // template moves it right above that component (offset clears the sticky site nav)
-    onMount() {
-      // Save scroll position before page unload
-      this.on('beforeunload', () => {
-        sessionStorage.setItem('scrollY', window.scrollY)
-      })
+    async onMount() {
+      const { ok, data } = await Fez.req('./fez-site.json')
+      if (!this.isConnected) return
+      if (!ok || !Array.isArray(data?.demos)) {
+        this.state.failed = true
+        return
+      }
+
+      // Helpers such as the rich text image editor have no demo of their own.
+      for (const name of data.helpers) Fez.head({ fez: `./fez/${name}.fez` })
+      const hash = location.hash.slice(1)
+      this.globalState.demoSelected = data.demos.find(name => `fez-demo-${name}` === hash) || ''
+      this.state.names = data.demos
     }
   </script>
 
-  {#if !globalState.demoSelected}
-    <fez-demo-nav offset="76" />
-  {/if}
-  {#for name in state.names}
-    {#if globalState.demoSelected === name}
-      <fez-demo-nav for={name} offset="76" />
+  {#if state.failed}
+    <p role="alert">Could not load the demo list. <a href="./examples.html">Retry</a></p>
+  {:else if !state.names.length}
+    <p role="status">Loading demos…</p>
+  {:else}
+    {#if !globalState.demoSelected}
+      <fez-demo-nav :names="state.names" offset="76" />
     {/if}
-    <block-promo name={name} />
-  {/for}
-
-  <div id="undocumented"></div>
+    {#for name in state.names}
+      {#if globalState.demoSelected === name}
+        <fez-demo-nav :names="state.names" for={name} offset="76" />
+      {/if}
+      <block-promo key={name} name={name} />
+    {/for}
+  {/if}
 </xmp>
 
 <xmp fez="block-promo">
@@ -138,29 +109,29 @@
     }
 
     openDemo() {
-      window.open(`./raw.html?fez=${this.name}`, '_blank')
+      window.open(`./raw.html?fez=${this.props.name}`, '_blank')
     }
 
-    init(props) {
+    onMount() {
+      const props = this.props
       if (!props.name) return
-      this.name = props.name
-      Fez.req(`./fez/${props.name}.fez`, { cache: 300 }).then(({ data: res }) => {
-        Fez.compile(props.name, res)
-        this.state.code = Fez.index[props.name].source
-          .replaceAll('fez.', 'fez․') // hack to hide dot
-
-        // Get info from Fez.index after component is compiled
-        const demoData = Fez.index.get(props.name)
-        if (!demoData.info) return
-        this.state.info = demoData.info.innerHTML
-        this.state.demoHtml = Fez.index[props.name]?.demo || ''
+      Fez.head({ fez: `./fez/${props.name}.fez` }, error => {
+        if (!this.isConnected) return
+        const entry = Fez.index[props.name]
+        if (error || !entry?.demo) {
+          this.state.failed = true
+          return
+        }
+        this.state.code = entry.source.replaceAll('fez.', 'fez․')
+        this.state.info = entry.info || ''
+        this.state.demoHtml = entry.demo
         this.state.ready = true
       })
     }
 
     appendDemo(container) {
       // Render demo and execute scripts using Fez.index.apply
-      Fez.index.apply(this.name, container)
+      Fez.index.apply(this.props.name, container)
     }
   </script>
 
@@ -206,13 +177,15 @@
     }
   </style>
 
-  {#if state.ready}
-    <a id="fez-demo-{name}" name="fez-demo-{name}"></a>
+  {#if state.failed}
+    <p id="fez-demo-{props.name}" role="alert">Could not load {props.name}.</p>
+  {:else if state.ready}
+    <a id="fez-demo-{props.name}" name="fez-demo-{props.name}"></a>
     <div style="margin-bottom: 50px;">
-      <h2 class="promo-title"><a onclick="fez.openDemo()" style="cursor: pointer;">{name}</a></h2>
+      <h2 class="promo-title"><a onclick="fez.openDemo()" style="cursor: pointer;">{props.name}</a></h2>
       <div class="flex even top">
         <div style="min-width: 0;">
-          <div id="body-{name}" style="padding-bottom: 20px;" fez-use="appendDemo">
+          <div id="body-{props.name}" style="padding-bottom: 20px;" fez-use="appendDemo">
           </div>
         </div>
         <div style="min-width: 0;">
@@ -222,9 +195,9 @@
             </div>
             <div title="Demo HTML">
               <ui-editor
-                name="{name}"
-                id="html-{name}"
-                file="./pages_src/root/fez/{name}.fez"
+                name="{props.name}"
+                id="html-{props.name}"
+                file="./pages_src/root/fez/{props.name}.fez"
                 language="html"
               >
                 {state.demoHtml}
@@ -232,9 +205,9 @@
             </div>
             <div title="Fez component">
               <ui-editor
-                id="code-{name}"
-                file="./pages_src/root/fez/{name}.fez"
-                name="{name}"
+                id="code-{props.name}"
+                file="./pages_src/root/fez/{props.name}.fez"
+                name="{props.name}"
                 :action="fez.applyChanges"
               >
                 {state.code}
@@ -242,8 +215,8 @@
             </div>
           </ui-tabs>
           <div class="promo-links">
-            <button class="playground" onclick="fez.openPlayground('{name}')" title="Edit with live recompile in a full-width split view">open in playground</button>
-            <small onclick="fez.openCodePen('{name}')">open in CodePen</small>
+            <button class="playground" onclick="fez.openPlayground('{props.name}')" title="Edit with live recompile in a full-width split view">open in playground</button>
+            <small onclick="fez.openCodePen('{props.name}')">open in CodePen</small>
           </div>
         </div>
       </div>

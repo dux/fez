@@ -9,8 +9,13 @@
 
     const DRAFT_PREFIX = 'fez-playground:'
     const LAYOUT_KEY = 'fez-playground:layout'
-    const STARTER = './fez/ui-clock.fez'
     const STARTER_NAME = 'ui-clock'
+    const NEW_NAME = 'my-component'
+    const NEW_SOURCE = `<demo>
+  <my-component></my-component>
+</demo>
+
+<p>Hello, Fez!</p>`
     const RUN_DELAY = 450
 
     // <demo> block of a .fez source, dedented - the same thing Fez.compile
@@ -34,8 +39,10 @@
 
     class {
       init() {
-        this.state.name = ''
-        this.state.list = []
+        this.state.key = new URLSearchParams(location.search).get('fez') || STARTER_NAME
+        this.state.name = this.state.key === 'new' ? NEW_NAME : this.state.key
+        this.state.list = [STARTER_NAME]
+        this.state.helpers = []
         this.state.log = []
         this.state.status = 'idle'
         this.state.statusText = 'loading'
@@ -54,21 +61,21 @@
         this.installHooks()
       }
 
-      onMount() {
+      async onMount() {
         this.sourceView = this.editor(this.find('.ed.source'), () => this.changed('source'))
         this.demoView = this.editor(this.find('.ed.demo'), () => this.changed('demo'))
 
-        Fez.req('./fez.txt', { cache: 300 }).then(({ data: text }) => {
-          this.state.list = text.trim().split('\n')
-            .filter(l => l.trim() && !l.startsWith('#'))
-            .map(p => p.split('/').pop().replace('.fez', ''))
-        })
-
-        // demos call Toast.info() freely
         Fez.head({ fez: './fez/ui-toast.fez' })
 
-        this.key = new URLSearchParams(location.search).get('fez') || ''
-        this.load(this.key)
+        // Know the demo names and dependencies before the first compile.
+        const { ok, data } = await Fez.req('./fez-site.json')
+        if (ok && Array.isArray(data?.demos)) {
+          this.state.list = data.demos
+          this.state.helpers = data.helpers || []
+        } else {
+          this.capture('warn', 'Could not load the demo list.')
+        }
+        this.load(this.state.key)
       }
 
       beforeRender() {
@@ -77,7 +84,7 @@
 
       afterRender() {
         const pick = this.find('select.pick')
-        if (pick) pick.value = this.key
+        if (pick) pick.value = this.state.key
         const body = this.find('.log-body')
         if (body) body.scrollTop = body.scrollHeight
       }
@@ -118,20 +125,28 @@
       // --- load / drafts -----------------------------------------------------
 
       draftKey() {
-        return DRAFT_PREFIX + (this.key || 'new')
+        return DRAFT_PREFIX + this.state.key
       }
 
-      load(name) {
+      async load(name) {
         this.loading = true
-        const url = name ? `./fez/${name}.fez` : STARTER
-        // plain fetch: a 404 page must count as a failure, not as component text
-        fetch(url)
-          .then(res => { if (!res.ok) throw new Error(`${res.status} ${res.statusText}`); return res.text() })
-          .then(text => this.start(name || STARTER_NAME, Fez._.stripGeneratedNotice(text)))
-          .catch(e => {
-            this.capture('error', `Could not load ${url} (${e.message}) - starting with the blank component`)
-            fetch(STARTER).then(res => res.text()).then(text => this.start(STARTER_NAME, Fez._.stripGeneratedNotice(text)))
-          })
+        if (name === 'new') return this.start(NEW_NAME, NEW_SOURCE)
+
+        let source
+        try {
+          const res = await fetch(`./fez/${encodeURIComponent(name)}.fez`)
+          if (!res.ok) throw new Error(`${res.status} ${res.statusText}`)
+          source = Fez._.stripGeneratedNotice(await res.text())
+        } catch (error) {
+          this.capture('error', `Could not load ${name} (${error.message})`)
+          if (name === STARTER_NAME) return this.setStatus('error', 'load failed')
+          // Reset the URL and draft identity together before loading the fallback.
+          this.state.key = STARTER_NAME
+          history.replaceState(history.state, '', location.pathname)
+          return this.load(STARTER_NAME)
+        }
+        if (!this.state.list.includes(name)) this.state.list = [...this.state.list, name]
+        this.start(name, source)
       }
 
       start(name, fileSource) {
@@ -140,7 +155,7 @@
         // draft: typed here earlier, or handed over from the examples page
         let draft = Fez.localStorage.get(this.draftKey())
         // a draft only applies to the file it was typed over (examples hand over without a base)
-        if (draft && draft.from !== 'examples' && draft.base !== fileSource) {
+        if (draft && this.state.key !== 'new' && draft.from !== 'examples' && draft.base !== fileSource) {
           Fez.localStorage.remove(this.draftKey())
           this.capture('info', 'file changed since the saved draft - draft discarded')
           draft = null
@@ -194,7 +209,7 @@
         if (!this.original) return
         Fez.localStorage.remove(this.draftKey())
         this.demoDirty = false
-        this.state.name = this.key || STARTER_NAME
+        this.state.name = this.state.key === 'new' ? NEW_NAME : this.state.key
         this.setDoc(this.sourceView, this.original.source)
         this.setDoc(this.demoView, this.original.demo)
         this.updateDirty()
@@ -204,15 +219,15 @@
 
       pick(name) {
         // full reload: a clean page also drops CSS injected by the previous component
-        location.href = name ? `./playground.html?fez=${name}` : './playground.html'
+        location.href = `./playground.html?fez=${encodeURIComponent(name)}`
       }
 
       // a picked component is named by its file; the blank one follows the
       // first custom tag in the demo html, so renaming it there renames the component
       currentName() {
-        if (this.key) return this.key
+        if (this.state.key !== 'new') return this.state.key
         const match = this.doc(this.demoView).match(/<([a-z][a-z0-9]*-[a-z0-9-]+)[\s>\/]/)
-        return match ? match[1] : STARTER_NAME
+        return match ? match[1] : NEW_NAME
       }
 
       // --- compile + render --------------------------------------------------
@@ -294,7 +309,7 @@
       // other demo components referenced by the template or the demo html -
       // defined later is fine, custom elements upgrade in place
       loadDeps(name, source, demo) {
-        const known = new Set(this.state.list)
+        const known = new Set([...this.state.list, ...this.state.helpers])
         const tags = new Set()
         for (const match of (source + '\n' + demo).matchAll(/<([a-z][a-z0-9]*-[a-z0-9-]+)[\s>\/]/g)) tags.add(match[1])
         for (const tag of tags) {
@@ -428,7 +443,8 @@
   <style>
     display: grid;
     grid-template-rows: auto 1fr;
-    height: calc(100vh - 64px);
+    height: 100vh;
+    height: 100dvh;
     overflow: hidden;
     background: var(--paper, #fff);
     color: var(--ink, #17181c);
@@ -440,16 +456,15 @@
       display: flex;
       align-items: center;
       gap: 10px;
-      height: 52px;
-      padding: 0 14px 0 16px;
+      min-height: 54px;
+      flex-wrap: wrap;
+      padding: 8px 16px;
+      box-sizing: border-box;
       border-top: 3px solid var(--fez, #c8102e);
       border-bottom: 1px solid var(--line, #e6e7ea);
       background: #fff;
       font-size: 14px;
       white-space: nowrap;
-      overflow-x: auto;
-      scrollbar-width: none;
-      &::-webkit-scrollbar { display: none; }
 
       .brand {
         display: inline-flex;
@@ -471,11 +486,13 @@
         height: 32px;
         border: 1px solid var(--line-2, #d2d4d9);
         border-radius: 8px;
-        background: #fff;
+        background-color: #fff;
+        padding: 0 30px 0 10px;
+        min-width: 0;
+        max-width: 215px;
         font: 500 13.5px var(--font-body, system-ui);
         color: var(--ink, #17181c);
       }
-      select.pick { padding: 0 8px; max-width: 200px; }
 
       .status {
         display: inline-flex;
@@ -662,37 +679,60 @@
       50% { opacity: 0.3; }
     }
 
-    /* toolbar: drop the secondary items before anything has to scroll */
-    @media (max-width: 1400px) {
-      .bar .brand span, .bar .btn kbd { display: none; }
-    }
     @media (max-width: 1250px) {
-      .bar a.link { display: none; }
+      .bar { gap: 7px; padding: 8px 10px; }
+      .bar .btn { padding: 0 10px; }
+      .bar .btn kbd { display: none; }
+      .bar .status { font-size: 11px; }
     }
-    @media (max-width: 1100px) {
-      .bar .btn.codepen, .bar label.auto { display: none; }
+
+    @media (max-width: 1120px) {
+      .bar .spacer { flex-basis: 100%; height: 0; }
+      .bar { row-gap: 4px; }
+      .bar .status { margin-left: auto; }
+      .pane-head .muted { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     }
 
     @media (max-width: 900px) {
-      & { height: auto; overflow: visible; }
-      .body { grid-template-columns: 1fr; }
-      .handle.x { display: none; }
-      .stage-out { min-height: 40vh; }
-      .ed.source { height: 60vh; }
+      & { height: auto; overflow: visible; grid-template-rows: auto auto; }
+      .body { grid-template-columns: minmax(0, 1fr); }
+      .handle.x, .handle.y { display: none; }
+      .stage-out { min-height: 30vh; max-height: 60vh; padding: 16px; }
+      .ed.source { flex: none; height: 55vh; }
+      .ed.demo { min-height: 140px; }
+    }
+
+    @media (max-width: 600px) {
+      .bar { gap: 8px; }
+      .bar .spacer { display: none; }
+      .bar .brand { margin-right: 0; }
+      .bar select.pick { flex: 1 1 calc(100% - 160px); max-width: none; }
+      .bar .status { order: 1; margin: 0 auto 0 0; }
+      .bar label.auto { order: 1; }
+      .bar a.link { order: 1; padding: 4px; font-size: 12px; }
+      .bar .btn { flex: 1; justify-content: center; padding: 0 6px; font-size: 12px; }
+      .pane-head { padding: 0 10px; gap: 6px; }
+    }
+    @media (max-width: 355px) {
+      .bar { gap: 5px; }
+      .bar .brand span { display: none; }
+      .bar select.pick { flex-basis: calc(100% - 70px); }
+      .bar .status { padding: 0 5px; font-size: 10px; }
+      .bar a.link { padding: 3px 1px; }
     }
   </style>
 
   <header class="bar no-pjax">
-    <a class="brand" href="./index.html"><img src="./fez.png" alt="" />Fez <span>playground</span></a>
+    <a class="brand" href="./index.html"><img src="./fez.png" alt="" />Fez <span>Playground</span></a>
 
-    <select class="pick" onchange="fez.pick(this.value)" title="Load a demo component">
-      <option value="">new component</option>
+    <select class="pick" onchange="fez.pick(this.value)" aria-label="Component" title="Load a demo component">
+      <option value="new">New component</option>
       {#each state.list as name}
         <option value="{name}">{name}</option>
       {/each}
     </select>
 
-    <span class="status {state.status}">{state.statusText}</span>
+    <span role="status" class="status {state.status}">{state.statusText}</span>
     <span class="spacer"></span>
 
     <label class="auto" title="Recompile while typing">
@@ -711,19 +751,19 @@
   <div class="body" style="--split: {state.split}%">
     <section class="stage">
       <div class="pane-head">
-        <span>demo</span>
-        <span class="muted"><b class="tagname">{state.name}</b> rendered live, re-created on every compile</span>
+        <span>Preview</span>
+        <b class="tagname">{state.name}</b>
         <span class="spacer"></span>
-        <button class="mini" onclick="location.reload()" title="Full page reload - drops CSS left over from earlier versions, your draft is kept">reload page</button>
+        <button class="mini" onclick="location.reload()" title="Full page reload - drops CSS left over from earlier versions, your draft is kept">Reload</button>
       </div>
       <div class="stage-out" fez:keep="stage"></div>
       <div class="log {state.logOpen ? 'open' : ''}">
         <div class="pane-head" onclick="fez.state.logOpen = !fez.state.logOpen">
-          <span>log</span>
+          <span>Log</span>
           <i class="count {state.hasErrors ? 'has-errors' : ''}">{state.log.length}</i>
           <span class="muted">compile results, console output, runtime errors</span>
           <span class="spacer"></span>
-          <button class="mini" onclick!="fez.clearLog()">clear</button>
+          <button class="mini" onclick!="fez.clearLog()">Clear</button>
         </div>
         {#if state.logOpen}
           <div class="log-body">
@@ -748,8 +788,8 @@
       <div class="ed source" fez:keep="source"></div>
       <div class="handle y" onmousedown="fez.startDrag(event, 'y')" title="Drag to resize"></div>
       <div class="pane-head">
-        <span>demo html</span>
-        <span class="muted">what goes in the page - follows the <b class="tagname">demo</b> block until you edit it</span>
+        <span>Demo HTML</span>
+        <span class="muted">Follows <b class="tagname">demo</b> until edited</span>
       </div>
       <div class="ed demo" fez:keep="demo" style="height: {state.demoH}px"></div>
     </section>

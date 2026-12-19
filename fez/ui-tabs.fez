@@ -3,7 +3,7 @@
   <ul>
     <li>Tab navigation with panels - supports nested tabs!</li>
     <li>Pure Fez, no external dependencies</li>
-    <li>Uses slot content for panels - way simpler than <code>lit.js</code></li>
+    <li>Use the arrow keys, Home or End to switch panels. Disabled tabs are skipped.</li>
   </ul>
 </info>
 
@@ -40,31 +40,60 @@
       <ui-clock></ui-clock>
     </div>
     <div title="Disabled" disabled="true">
-      Not accesible
+      Unavailable
     </div>
   </ui-tabs>
 </demo>
 
 <script>
-  // add active class to node and remove it from siblings
-  activateNode(node) {
-    Fez.util.activateNode(node, 'active')
-  }
-
-  // activate header tab and body tab
-  activate(num) {
-    if (this.state.tabs[num]?.getAttribute('disabled')) return
-
-    this.activateNode(this.find(':scope > .header').children[num])
-    this.activateNode(this.state.tabs[num])
-  }
-
   init() {
     this.state.tabs = this.childNodes()
   }
 
   onMount() {
-    this.activate(0)
+    const buttons = this.find(':scope > .header').children
+    this.state.tabs.forEach((panel, index) => {
+      const id = `tabs-${this.UID}-${index}`
+      buttons[index].id = id
+      panel.id ||= id + '-panel'
+      panel.setAttribute('role', 'tabpanel')
+      panel.setAttribute('aria-labelledby', id)
+      buttons[index].setAttribute('aria-controls', panel.id)
+    })
+    this.activate(this.state.tabs.findIndex(tab => !tab.hasAttribute('disabled')))
+  }
+
+  activate(index) {
+    const buttons = this.find(':scope > .header').children
+    if (buttons[index]?.disabled) return
+    // Slotted panels keep their parent's CSS scope. Set visibility on the
+    // elements themselves so nested tabs keep their selection and DOM.
+    this.state.tabs.forEach((panel, i) => {
+      const active = i === index
+      panel.hidden = !active
+      panel.classList.toggle('active', active)
+      buttons[i].classList.toggle('active', active)
+      buttons[i].setAttribute('aria-selected', String(active))
+      buttons[i].tabIndex = active ? 0 : -1
+    })
+  }
+
+  navigate(event) {
+    const buttons = [...event.currentTarget.children]
+    const enabled = buttons.filter(button => !button.disabled)
+    const index = enabled.indexOf(event.target)
+    if (index < 0) return
+    let next
+    switch (event.key) {
+      case 'Home': next = enabled[0]; break
+      case 'End': next = enabled.at(-1); break
+      case 'ArrowLeft': next = enabled.at(index - 1); break
+      case 'ArrowRight': next = enabled[(index + 1) % enabled.length]; break
+      default: return
+    }
+    event.preventDefault()
+    this.activate(buttons.indexOf(next))
+    next.focus()
   }
 </script>
 
@@ -78,15 +107,18 @@
     position: relative;
     z-index: 1;
 
-    & > span {
+    & > button {
+      font: inherit;
+      color: inherit;
+      box-shadow: none;
       border: var(--tabs-border);
-      padding: 8px 15px;
+      padding: 8px clamp(6px, 2vw, 15px);
       display: inline-block;
       border-radius: 8px 8px 0 0;
       background: #eee;
       cursor: pointer;
 
-      & + span {
+      & + button {
         margin-left: -1px;
       }
 
@@ -95,7 +127,7 @@
         border-bottom: none;
       }
 
-      &.disabled {
+      &:disabled {
         color: #aaa;
       }
     }
@@ -105,25 +137,17 @@
     border: var(--tabs-border);
     padding: 8px 15px;
     background: #fff;
-
-    & > div {
-      display: none;
-
-      &.active {
-        display: block;
-      }
-    }
   }
 </style>
 
-<div class="header">
+<div class="header" role="tablist" onkeydown="fez.navigate(event)">
   {#for tab, index in state.tabs}
-    <span
+    <button type="button" role="tab"
       onclick={() => activate(index)}
-      class={tab.getAttribute('disabled') ? 'disabled' : ''}
+      disabled={tab.hasAttribute('disabled')}
     >
       {tab.getAttribute('title')}
-    </span>
+    </button>
   {/for}
 </div>
 
